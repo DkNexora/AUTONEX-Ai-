@@ -24,7 +24,7 @@ import {
 import { Link, useRouter } from '../../lib/router.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { convertInrToUsd, formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
-import { resolveApiUrl, resolveAssetUrl } from '../../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { AdminDashboardStats, ContactMessage } from '../../types.ts';
 import { AdminProductsTab } from './AdminProductsTab.tsx';
 import { AdminOrdersTab } from './AdminOrdersTab.tsx';
@@ -62,6 +62,7 @@ export function AdminPortalPage() {
     changeAdminPassword,
     resetAdminPasswordWithGoogle,
     signInWithGoogle,
+    logoutCustomer,
     logoutAdmin,
     authFetch,
     settings,
@@ -129,8 +130,8 @@ export function AdminPortalPage() {
   }, [adminAuthReady, isAdminAuthenticated, cleanPath, navigate]);
 
   useEffect(() => {
-    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'same-origin' })
-      .then((res) => res.json())
+    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'include' })
+      .then((res) => readJsonSafe<{ needsFirstRunClaim?: boolean }>(res))
       .then((data) => {
         setNeedsFirstRunClaim(Boolean(data.needsFirstRunClaim));
       })
@@ -225,8 +226,9 @@ export function AdminPortalPage() {
     setAuthError(null);
     setAuthSubmitting(true);
     try {
-      const user = await signInWithGoogle();
-      if (user.role !== 'admin') {
+      const signedInUser = await signInWithGoogle();
+      if (signedInUser.role !== 'admin') {
+        await logoutCustomer();
         setAuthError(
           'This Google account does not have administrator privileges. Sign in with an authorized admin account.'
         );

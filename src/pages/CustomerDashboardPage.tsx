@@ -13,6 +13,7 @@ import {
 import { Link, useRouter } from '../lib/router.tsx';
 import { useApp } from '../context/AppContext.tsx';
 import { formatInr, formatUsd, getOrderDualPrices } from '../lib/currency.ts';
+import { readJsonSafe } from '../lib/assetUrl.ts';
 import type { Order } from '../types.ts';
 
 function StatusIndicator({ status }: { status: string }) {
@@ -98,7 +99,7 @@ export function CustomerDashboardPage({ initialTab = 'profile' }: { initialTab?:
     try {
       const res = await authFetch('/api/customer/orders');
       if (res.ok) {
-        const data = await res.json();
+        const data = await readJsonSafe<Order[]>(res);
         setOrders(Array.isArray(data) ? data : []);
       }
     } finally {
@@ -162,7 +163,7 @@ export function CustomerDashboardPage({ initialTab = 'profile' }: { initialTab?:
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(profileForm),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not update profile.');
       await refreshUserProfile();
       notify('Profile and address details saved.', 'success');

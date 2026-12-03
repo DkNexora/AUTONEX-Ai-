@@ -14,6 +14,9 @@ const RouterContext = createContext<RouterContextValue>({
 });
 
 function getInitialLocation(): { path: string; search: string } {
+  if (typeof window === 'undefined') {
+    return { path: '/', search: '' };
+  }
   const basePrefix = getAppBasePath();
   let pathname = window.location.pathname || '/';
   let search = window.location.search || '';

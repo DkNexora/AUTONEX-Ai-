@@ -186,6 +186,45 @@ export async function resolveToken(token: string): Promise<AuthenticatedUser | n
   }
 }
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://dknexora.github.io',
+  'https://autonexai.in',
+  'https://www.autonexai.in',
+  'https://autonexai.com',
+  'https://www.autonexai.com',
+];
+
+export function isAllowedCorsOrigin(origin?: string | null): boolean {
+  if (!origin) return false;
+  const normalized = origin.trim();
+  if (!normalized) return false;
+
+  const allowed = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
+  if (process.env.APP_URL) {
+    try {
+      allowed.add(new URL(process.env.APP_URL).origin);
+    } catch {
+      // Ignore invalid APP_URL
+    }
+  }
+  if (process.env.CORS_ORIGINS) {
+    for (const item of process.env.CORS_ORIGINS.split(',')) {
+      const t = item.trim();
+      if (t) allowed.add(t);
+    }
+  }
+
+  if (allowed.has(normalized)) return true;
+
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function verifyCsrfForCookieMutation(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
@@ -199,12 +238,10 @@ export function verifyCsrfForCookieMutation(req: Request): boolean {
   if (origin && host) {
     try {
       const originHost = new URL(origin).host;
-      if (originHost === host && hasCustomHeader) {
+      if ((originHost === host || isAllowedCorsOrigin(origin)) && hasCustomHeader) {
         return true;
       }
-      if (originHost !== host) {
-        return false;
-      }
+      return false;
     } catch {
       return false;
     }

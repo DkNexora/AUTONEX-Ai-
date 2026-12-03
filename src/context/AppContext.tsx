@@ -228,8 +228,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Hydrate persisted PostgreSQL HttpOnly cookie customer session on load/refresh
   useEffect(() => {
-    fetch(resolveApiUrl('/api/auth/session'), { credentials: 'same-origin' })
-      .then((res) => res.json())
+    fetch(resolveApiUrl('/api/auth/session'), { credentials: 'include' })
+      .then((res) => readJsonSafe<{ authenticated?: boolean; user?: UserProfile | null }>(res))
       .then((data) => {
         if (data?.authenticated && data.user) {
           setCustomerCookieAuthenticated(true);
@@ -261,7 +261,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             Authorization: `Bearer ${token}`,
             'X-Requested-With': 'XMLHttpRequest',
           },
-          credentials: 'same-origin',
+          credentials: 'include',
         });
         if (res.ok) {
           const data = await res.json();
@@ -276,8 +276,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Hydrate persisted PostgreSQL HttpOnly cookie admin session on load/refresh
   useEffect(() => {
-    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'same-origin' })
-      .then((res) => res.json())
+    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'include' })
+      .then((res) =>
+        readJsonSafe<{ authenticated?: boolean; mustChangePassword?: boolean }>(res)
+      )
       .then((data) => {
         setAdminCookieAuthenticated(Boolean(data?.authenticated));
         setAdminMustChangePassword(Boolean(data?.mustChangePassword));
@@ -307,7 +309,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (token && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${token}`);
       }
-      const res = await fetch(resolveApiUrl(url), { ...init, headers, credentials: 'same-origin' });
+      const res = await fetch(resolveApiUrl(url), { ...init, headers, credentials: 'include' });
       if (res.status === 401) {
         if (useAdmin) {
           setAdminToken(null);
@@ -337,7 +339,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         Authorization: `Bearer ${idToken}`,
         'X-Requested-With': 'XMLHttpRequest',
       },
-      credentials: 'same-origin',
+      credentials: 'include',
     });
     const data = await readJsonSafe<{ user?: UserProfile; error?: string }>(res);
     if (!res.ok || !data.user) {
@@ -356,7 +358,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email, password }),
       });
       const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
@@ -390,7 +392,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify(payload),
       });
       const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
@@ -407,14 +409,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logoutCustomer = useCallback(async () => {
+    const token = customerToken;
     setCustomerToken(null);
     setCustomerCookieAuthenticated(false);
     setFirebaseToken(null);
     setUser(null);
     await fetch(resolveApiUrl('/api/auth/logout'), {
       method: 'POST',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: 'include',
     }).catch(() => {});
     try {
       if (auth?.currentUser) {
@@ -424,7 +430,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Ignore signOut errors
     }
     notify('You have been signed out.', 'info');
-  }, [notify]);
+  }, [customerToken, notify]);
 
   const refreshUserProfile = useCallback(async () => {
     const res = await authFetch('/api/auth/me');
@@ -441,10 +447,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
       },
-      credentials: 'same-origin',
+      credentials: 'include',
       body: JSON.stringify({ email }),
     });
-    const data = await res.json();
+    const data = await readJsonSafe<{ message?: string; error?: string }>(res);
     if (!res.ok) {
       throw new Error(data.error || 'Unable to submit password reset request.');
     }
@@ -467,10 +473,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ firebaseIdToken, newPassword, email }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ message?: string; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Unable to reset customer password.');
       }
@@ -491,10 +497,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ token, newPassword }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Invalid or expired password reset token.');
       }
@@ -511,7 +517,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email, password }),
       });
       const data = await readJsonSafe<{ token?: string; user?: { mustChangePassword?: boolean }; error?: string }>(res);
@@ -534,7 +540,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email, password }),
       });
       const data = await readJsonSafe<{ token?: string; error?: string }>(res);
@@ -560,7 +566,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         },
         true
       );
-      const data = await res.json();
+      const data = await readJsonSafe<{ token?: string; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to update admin password.');
       }
@@ -585,10 +591,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ firebaseIdToken, newPassword }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Unable to reset admin password.');
       }
@@ -598,20 +604,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logoutAdmin = useCallback(async () => {
+    const token = adminToken;
     setAdminToken(null);
     setAdminCookieAuthenticated(false);
     setAdminMustChangePassword(false);
     await fetch(resolveApiUrl('/api/admin/logout'), {
       method: 'POST',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: 'include',
     }).catch(() => {});
     if (user?.role === 'admin') {
       await logoutCustomer();
     } else {
       notify('Signed out of Admin Console.', 'info');
     }
-  }, [user, logoutCustomer, notify]);
+  }, [adminToken, user, logoutCustomer, notify]);
 
   const value = useMemo<AppContextValue>(
     () => ({

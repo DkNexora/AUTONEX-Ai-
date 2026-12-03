@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: autonex-ai-backend
+    runtime: node
+    plan: free
+    buildCommand: npm ci --no-audit --no-fund && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGINS
+        value: https://dknexora.github.io
+      - key: ADMIN_EMAIL
+        value: deepakdas2357937738@gmail.com
+      - key: ADMIN_INITIAL_PASSWORD
+        sync: false
+      - key: AUTH_SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: autonex-ai-db
+          property: connectionString
+
+databases:
+  - name: autonex-ai-db
+    plan: free

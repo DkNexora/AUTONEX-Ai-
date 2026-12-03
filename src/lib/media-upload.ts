@@ -1,3 +1,5 @@
+import { resolveApiUrl } from './assetUrl.ts';
+
 export interface MediaUploadResult {
   url: string;
   filename: string;
@@ -198,7 +200,7 @@ export function uploadMediaWithProgress(params: {
 }): Promise<MediaUploadResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/admin/upload?kind=${encodeURIComponent(params.kind)}`);
+    xhr.open('POST', resolveApiUrl(`/api/admin/upload?kind=${encodeURIComponent(params.kind)}`));
     xhr.withCredentials = true;
     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
     if (params.token) {

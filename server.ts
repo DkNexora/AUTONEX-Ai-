@@ -63,10 +63,13 @@ import {
   verifyPassword,
 } from './src/lib/auth-crypto.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
+import { ensureSchemaInitialized } from './src/db/bootstrap.ts';
+import { pool } from './src/db/index.ts';
 import {
   ADMIN_COOKIE_NAME,
   CUSTOMER_COOKIE_NAME,
   clearSessionCookie,
+  isAllowedCorsOrigin,
   optionalAuth,
   parseCookies,
   requireAdmin,
@@ -83,9 +86,18 @@ app.use(express.json({ limit: '2mb' }));
 
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-app.use('/uploads', express.static(UPLOAD_DIR), (_req, res) => {
-  res.status(404).json({ error: 'Uploaded media file not found.' });
-});
+app.use(
+  '/uploads',
+  (_req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    next();
+  },
+  express.static(UPLOAD_DIR),
+  (_req, res) => {
+    res.status(404).json({ error: 'Uploaded media file not found.' });
+  }
+);
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -110,34 +122,9 @@ const orderLimiter = rateLimit({
   message: { error: 'Too many order submissions. Please wait a few minutes before trying again.' },
 });
 
-const ALLOWED_CORS_ORIGINS = new Set<string>([
-  'https://dknexora.github.io',
-  'https://autonexai.in',
-  'https://www.autonexai.in',
-  'https://autonexai.com',
-  'https://www.autonexai.com',
-]);
-if (process.env.APP_URL) {
-  try {
-    ALLOWED_CORS_ORIGINS.add(new URL(process.env.APP_URL).origin);
-  } catch {
-    // Ignore invalid APP_URL
-  }
-}
-if (process.env.CORS_ORIGINS) {
-  for (const origin of process.env.CORS_ORIGINS.split(',')) {
-    const trimmed = origin.trim();
-    if (trimmed) ALLOWED_CORS_ORIGINS.add(trimmed);
-  }
-}
-
 app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
-  if (
-    origin &&
-    (ALLOWED_CORS_ORIGINS.has(origin) ||
-      (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)))
-  ) {
+  if (origin && isAllowedCorsOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -149,6 +136,22 @@ app.use('/api', (req, res, next) => {
     return;
   }
   next();
+});
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({
+      status: 'ok',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch {
+    res.status(503).json({
+      status: 'error',
+      database: 'disconnected',
+    });
+  }
 });
 
 app.use('/api', apiLimiter);
@@ -2766,15 +2769,31 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const distIndex = path.join(distDir, 'index.html');
+    if (fs.existsSync(distIndex)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(distIndex);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({
+          service: 'AUTONEX AI Backend API',
+          status: 'ok',
+          health: '/api/health',
+        });
+      });
+    }
   }
 
-  await ensureAdminAccountBootstrapped(hashPassword).catch((err) => {
-    console.warn('Admin bootstrap deferred until database is ready:', err instanceof Error ? err.message : err);
-  });
+  await ensureSchemaInitialized()
+    .then(() => ensureAdminAccountBootstrapped(hashPassword))
+    .catch((err) => {
+      console.warn(
+        'Database bootstrap deferred until database is ready:',
+        err instanceof Error ? err.message : err
+      );
+    });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`AUTONEX AI server listening on http://0.0.0.0:${PORT}`);
