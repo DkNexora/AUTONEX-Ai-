@@ -11,9 +11,13 @@ services:
         value: production
       - key: CORS_ORIGINS
         value: https://dknexora.github.io
+      - key: SQL_PORT
+        value: "5432"
       - key: ADMIN_EMAIL
         value: deepakdas2357937738@gmail.com
       - key: ADMIN_INITIAL_PASSWORD
+        sync: false
+      - key: ADMIN_PASSCODE
         sync: false
       - key: AUTH_SESSION_SECRET
         generateValue: true

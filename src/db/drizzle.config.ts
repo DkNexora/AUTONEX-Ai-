@@ -5,6 +5,8 @@ dotenv.config();
 
 const databaseUrl = (process.env.DATABASE_URL || '').trim();
 const sqlHost = process.env.SQL_HOST || process.env.PGHOST;
+const sqlPortRaw = process.env.SQL_PORT || process.env.PGPORT;
+const sqlPort = sqlPortRaw ? Number(sqlPortRaw) : undefined;
 const sqlDbName = process.env.SQL_DB_NAME || process.env.PGDATABASE;
 const user = process.env.SQL_ADMIN_USER || process.env.SQL_USER || process.env.PGUSER;
 const password =
@@ -38,6 +40,7 @@ export default defineConfig({
       }
     : {
         host: sqlHost!,
+        ...(sqlPort && Number.isFinite(sqlPort) ? { port: sqlPort } : {}),
         user: user!,
         password: password!,
         database: sqlDbName!,

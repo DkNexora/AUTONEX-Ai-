@@ -6,19 +6,44 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+function isInternalOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().trim();
+  if (!host) return true;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  if (host.endsWith('.internal') || host.endsWith('.local')) return true;
+  return !host.includes('.');
+}
+
 function buildPoolConfig(): PoolConfig {
   const connectionString = (process.env.DATABASE_URL || '').trim();
   const sslSetting = (process.env.DB_SSL || process.env.SQL_SSL || '').trim().toLowerCase();
 
   if (connectionString) {
-    const isLocal =
-      connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+    let hostname = '';
+    let sslMode = '';
+    try {
+      const parsed = new URL(connectionString);
+      hostname = parsed.hostname;
+      sslMode = (parsed.searchParams.get('sslmode') || '').trim().toLowerCase();
+    } catch {
+      // Fallback if connectionString is non-standard
+    }
+
+    const isLocalOrInternal =
+      isInternalOrLocalHost(hostname) ||
+      connectionString.includes('localhost') ||
+      connectionString.includes('127.0.0.1');
+
+    const explicitSsl =
+      sslMode === 'require' ||
+      sslMode === 'verify-ca' ||
+      sslMode === 'verify-full' ||
+      sslSetting === 'true';
+
     const useSsl =
-      sslSetting === 'false'
+      sslSetting === 'false' || sslMode === 'disable'
         ? false
-        : sslSetting === 'true' ||
-            connectionString.includes('sslmode=require') ||
-            (!isLocal && process.env.NODE_ENV === 'production')
+        : explicitSsl || (!isLocalOrInternal && process.env.NODE_ENV === 'production')
           ? { rejectUnauthorized: false }
           : undefined;
 

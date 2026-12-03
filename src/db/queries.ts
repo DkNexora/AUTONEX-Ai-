@@ -706,6 +706,7 @@ export async function ensureAdminAccountBootstrapped(hashFn: (pw: string) => str
       .trim();
 
     let adminUser = await getUserByEmail(configuredEmail);
+    const hasEnvPasscode = Boolean((process.env.ADMIN_PASSCODE || '').trim());
     const envInitialPw = (
       process.env.ADMIN_INITIAL_PASSWORD ||
       process.env.ADMIN_PASSCODE ||
@@ -724,7 +725,7 @@ export async function ensureAdminAccountBootstrapped(hashFn: (pw: string) => str
           passwordHash: initialHash,
           fullName: settings.adminName || 'AUTONEX AI Administrator',
           role: 'admin',
-          mustChangePassword: Boolean(envInitialPw && !settings.adminPasswordHash),
+          mustChangePassword: Boolean(envInitialPw && !hasEnvPasscode && !settings.adminPasswordHash),
         })
         .returning();
       adminUser = inserted[0];
@@ -745,7 +746,9 @@ export async function ensureAdminAccountBootstrapped(hashFn: (pw: string) => str
       } else if (!adminUser.passwordHash && envInitialPw) {
         const hashed = hashFn(envInitialPw);
         updates.passwordHash = hashed;
-        updates.mustChangePassword = true;
+        if (!hasEnvPasscode) {
+          updates.mustChangePassword = true;
+        }
         await db
           .update(websiteSettings)
           .set({ adminPasswordHash: hashed, adminEmail: configuredEmail, updatedAt: new Date() })

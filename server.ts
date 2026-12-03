@@ -1316,15 +1316,16 @@ async function buildAdminSessionResponse(req: express.Request, res: express.Resp
   if (token) {
     const resolved = await resolveToken(token);
     if (resolved && !resolved.isBlocked && resolved.role === 'admin') {
+      const envPasscodeActive = Boolean((process.env.ADMIN_PASSCODE || '').trim());
       authenticated = true;
-      mustChangePassword = resolved.mustChangePassword;
+      mustChangePassword = envPasscodeActive ? false : resolved.mustChangePassword;
       sessionUser = {
         id: resolved.id ?? 0,
         uid: resolved.uid,
         email: resolved.email,
         fullName: settings.adminName || 'AUTONEX AI Administrator',
         role: 'admin',
-        mustChangePassword: resolved.mustChangePassword,
+        mustChangePassword,
       };
     } else if (!authHeader) {
       clearSessionCookie(req, res, ADMIN_COOKIE_NAME);
@@ -1514,7 +1515,7 @@ app.post('/api/admin/login', authLimiter, async (req, res) => {
         email: expectedAdminEmail,
         fullName: settings.adminName || dbAdmin.fullName || 'AUTONEX AI Administrator',
         role: 'admin',
-        mustChangePassword: dbAdmin.mustChangePassword,
+        mustChangePassword: envPasscode ? false : dbAdmin.mustChangePassword,
       },
     });
   } catch (error: unknown) {
