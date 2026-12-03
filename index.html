@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AUTONEX AI — Digital Automation Workflows, Websites, Apps & Presentations</title>
+    <meta
+      name="description"
+      content="Discover premium n8n automation workflows, custom website development, Android & web applications, and executive presentations from AUTONEX AI."
+    />
+    <meta
+      property="og:title"
+      content="AUTONEX AI — Digital Automation Workflows, Websites, Apps & Presentations"
+    />
+    <meta
+      property="og:description"
+      content="Discover premium n8n automation workflows, custom website development, Android & web applications, and executive presentations from AUTONEX AI."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('autonex_theme');
+          var dark =
+            saved === 'dark' ||
+            (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', dark);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F4F7FF] text-[#172554] dark:bg-[#0B1120] dark:text-slate-100 antialiased transition-colors duration-200 selection:bg-[#2563EB]/15 selection:text-[#172554] dark:selection:bg-[#2563EB]/30 dark:selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

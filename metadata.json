@@ -1,0 +1,6 @@
+{
+  "name": "AUTONEX AI",
+  "description": "Premium digital products e-commerce platform for n8n automation workflows, website development, Android & web applications, and professional presentations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
