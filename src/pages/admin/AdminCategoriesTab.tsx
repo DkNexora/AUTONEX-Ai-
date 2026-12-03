@@ -5,6 +5,7 @@ import {
   uploadMediaWithProgress,
   validateImageFileBeforeUpload,
 } from '../../lib/media-upload.ts';
+import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { CategoryRecord } from '../../types.ts';
 
 const EMPTY_CAT = {
@@ -297,7 +298,9 @@ export function AdminCategoriesTab() {
               className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
             >
               <img
-                src={c.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg'}
+                src={resolveAssetUrl(
+                  c.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg'
+                )}
                 alt={c.name}
                 referrerPolicy="no-referrer"
                 className="h-16 w-20 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"

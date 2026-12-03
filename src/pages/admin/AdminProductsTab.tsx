@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { MediaVideoPlayer } from '../../components/MediaVideoPlayer.tsx';
+import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import {
   convertInrToUsd,
   convertUsdToInr,
@@ -1073,7 +1074,7 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <img
-                          src={p.imageUrl}
+                          src={resolveAssetUrl(p.imageUrl)}
                           alt={p.title}
                           referrerPolicy="no-referrer"
                           className="h-10 w-14 rounded border border-slate-200 object-cover dark:border-slate-700"

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowRight, Check, MessageCircle, PlayCircle } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { useApp } from '../context/AppContext.tsx';
@@ -30,6 +30,10 @@ export function buildQuickWhatsAppUrl(
 export function ProductCard({ product }: { product: Product }) {
   const { settings, refreshStorefront } = useApp();
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [product.imageUrl]);
 
   const dual = getProductDualPrices(product, settings.usdToInrRate);
   const discountPct = product.effectiveDiscount ?? product.discountPercentage;

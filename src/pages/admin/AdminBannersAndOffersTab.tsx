@@ -18,6 +18,7 @@ import {
   uploadMediaWithProgress,
   validateImageFileBeforeUpload,
 } from '../../lib/media-upload.ts';
+import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { Banner, MonthlyOffer } from '../../types.ts';
 
 type BannerSlot = 'desktop' | 'tablet' | 'mobile';
@@ -600,7 +601,7 @@ export function AdminBannersTab() {
             </div>
             <div className="flex justify-center">
               <img
-                src={previewImageSrc}
+                src={resolveAssetUrl(previewImageSrc)}
                 alt="Banner preview"
                 referrerPolicy="no-referrer"
                 className={`rounded-lg border border-slate-200 object-cover dark:border-slate-700 ${
@@ -716,7 +717,7 @@ export function AdminBannersTab() {
               className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
             >
               <img
-                src={b.imageUrl}
+                src={resolveAssetUrl(b.imageUrl)}
                 alt={b.title}
                 referrerPolicy="no-referrer"
                 className="aspect-[16/7] w-full bg-slate-100 object-cover dark:bg-slate-800"

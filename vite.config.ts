@@ -57,6 +57,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const srcUploads = path.resolve(rootDir, 'uploads');
+          const distUploads = path.resolve(distDir, 'uploads');
+          if (fs.existsSync(distDir) && fs.existsSync(srcUploads)) {
+            fs.cpSync(srcUploads, distUploads, {recursive: true, force: true});
+          }
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
             const redirectHtml = `<!doctype html>

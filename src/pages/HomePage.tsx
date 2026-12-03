@@ -109,6 +109,8 @@ export function HomePage() {
     'featured' | 'bestsellers' | 'new' | 'offers'
   >('featured');
   const [bannerIndex, setBannerIndex] = useState(0);
+  const [bannerImgFailed, setBannerImgFailed] = useState(false);
+  const [failedCatKeys, setFailedCatKeys] = useState<Record<string, boolean>>({});
 
   const [contactForm, setContactForm] = useState({
     name: '',
@@ -136,6 +138,10 @@ export function HomePage() {
   }, [liveCategories]);
 
   // Auto-rotate promotional banners based on configured displayDuration
+  useEffect(() => {
+    setBannerImgFailed(false);
+  }, [bannerIndex, banners]);
+
   useEffect(() => {
     if (banners.length <= 1) return;
     const current = banners[bannerIndex % banners.length];
@@ -270,8 +276,8 @@ export function HomePage() {
             </div>
 
             {settings.showVideoBanner && (
-              <div className="lg:col-span-6">
-                <div className="h-full overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center lg:col-span-6">
+                <div className="w-full overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                   <MediaVideoPlayer
                     videoUrl={settings.heroVideoUrl}
                     mobileVideoUrl={settings.heroMobileVideoUrl || ''}
@@ -284,7 +290,7 @@ export function HomePage() {
                     loop={settings.heroVideoLoop}
                     muted={settings.heroVideoMuted}
                     showFullscreen={true}
-                    className="aspect-[16/9] h-full w-full rounded-xl"
+                    className="aspect-[16/9] w-full rounded-xl"
                   />
                 </div>
               </div>
@@ -359,24 +365,27 @@ export function HomePage() {
                         )}
                       </div>
                     </div>
-                    <div className="relative flex items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-900 lg:col-span-5">
+                    <div className="relative flex min-h-[220px] sm:min-h-[260px] items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-900 lg:col-span-5">
                       <picture className="block h-full w-full">
-                        {current.mobileImageUrl && (
+                        {!bannerImgFailed && current.mobileImageUrl && (
                           <source
                             media="(max-width: 767px)"
                             srcSet={resolveAssetUrl(current.mobileImageUrl)}
                           />
                         )}
-                        {current.tabletImageUrl && (
+                        {!bannerImgFailed && current.tabletImageUrl && (
                           <source
                             media="(max-width: 1023px)"
                             srcSet={resolveAssetUrl(current.tabletImageUrl)}
                           />
                         )}
                         <img
-                          src={resolveAssetUrl(desktopImg)}
+                          src={resolveAssetUrl(bannerImgFailed ? fallbackPromo : desktopImg)}
                           alt={current.title}
                           referrerPolicy="no-referrer"
+                          onError={() => {
+                            if (!bannerImgFailed) setBannerImgFailed(true);
+                          }}
                           className="h-full w-full object-cover"
                         />
                       </picture>
@@ -421,12 +430,23 @@ export function HomePage() {
                 className="group flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-[#111827] dark:hover:border-slate-700"
               >
                 <div className="aspect-[4/3] overflow-hidden bg-slate-100 dark:bg-slate-900">
-                  <img
-                    src={resolveAssetUrl(cat.image)}
-                    alt={cat.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                  />
+                  {failedCatKeys[cat.key] ? (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#2563EB]/10 via-[#06B6D4]/10 to-[#7C3AED]/10 p-4 text-center">
+                      <span className="font-display text-sm font-semibold text-[#172554] dark:text-slate-100">
+                        {cat.title}
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={resolveAssetUrl(cat.image)}
+                      alt={cat.title}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedCatKeys((prev) => ({ ...prev, [cat.key]: true }))
+                      }
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                  )}
                 </div>
                 <div className="flex flex-1 flex-col p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">

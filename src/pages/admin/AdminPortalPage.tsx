@@ -24,7 +24,7 @@ import {
 import { Link, useRouter } from '../../lib/router.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { convertInrToUsd, formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
-import { resolveApiUrl } from '../../lib/assetUrl.ts';
+import { resolveApiUrl, resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { AdminDashboardStats, ContactMessage } from '../../types.ts';
 import { AdminProductsTab } from './AdminProductsTab.tsx';
 import { AdminOrdersTab } from './AdminOrdersTab.tsx';
@@ -934,7 +934,7 @@ export function AdminPortalPage() {
                           className="flex items-center gap-3 rounded-lg border border-slate-100 bg-[#F4F7FF] p-3 text-xs dark:border-slate-800 dark:bg-slate-950"
                         >
                           <img
-                            src={p.imageUrl}
+                            src={resolveAssetUrl(p.imageUrl)}
                             alt={p.title}
                             referrerPolicy="no-referrer"
                             className="h-10 w-12 shrink-0 rounded border border-slate-200 object-cover dark:border-slate-700"

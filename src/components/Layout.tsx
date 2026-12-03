@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -32,6 +32,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
   } = useApp();
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [settings.logoUrl]);
 
   const isAdminRoute = path.startsWith('/admin');
   const activeOffer = monthlyOffers[0];
@@ -99,11 +104,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
             className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-display text-xs font-bold tracking-tight text-[#172554] dark:text-white sm:gap-2 sm:text-base lg:text-lg"
           >
-            {settings.logoUrl ? (
+            {settings.logoUrl && !logoFailed ? (
               <img
                 src={resolveAssetUrl(settings.logoUrl)}
                 alt={settings.siteName}
                 referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
                 className="h-6 w-6 rounded-md object-contain sm:h-7 sm:w-7"
               />
             ) : (
@@ -292,14 +298,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
             <div className="space-y-4">
               <div className="flex items-center gap-2.5 font-display text-lg font-bold text-[#172554] dark:text-white">
-                <span
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold text-white"
-                  style={{
-                    background: `linear-gradient(135deg, ${settings.primaryColor} 0%, ${settings.secondaryColor} 100%)`,
-                  }}
-                >
-                  AX
-                </span>
+                {settings.logoUrl && !logoFailed ? (
+                  <img
+                    src={resolveAssetUrl(settings.logoUrl)}
+                    alt={settings.siteName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoFailed(true)}
+                    className="h-7 w-7 rounded-md object-contain"
+                  />
+                ) : (
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold text-white"
+                    style={{
+                      background: `linear-gradient(135deg, ${settings.primaryColor} 0%, ${settings.secondaryColor} 100%)`,
+                    }}
+                  >
+                    AX
+                  </span>
+                )}
                 <span>{settings.siteName}</span>
               </div>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">

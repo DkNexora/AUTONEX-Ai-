@@ -61,6 +61,11 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [selectedProduct?.imageUrl]);
   const [orderResult, setOrderResult] = useState<{
     order: Order;
     whatsappUrl: string;
@@ -451,12 +456,21 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
               Order Summary
             </h2>
             <div className="mt-4 overflow-hidden rounded-xl border border-slate-100 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
-              <img
-                src={resolveAssetUrl(selectedProduct.imageUrl)}
-                alt={selectedProduct.title}
-                referrerPolicy="no-referrer"
-                className="aspect-[16/9] w-full object-cover"
-              />
+              {!imgFailed && selectedProduct.imageUrl ? (
+                <img
+                  src={resolveAssetUrl(selectedProduct.imageUrl)}
+                  alt={selectedProduct.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="aspect-[16/9] w-full object-cover"
+                />
+              ) : (
+                <div className="flex aspect-[16/9] w-full items-center justify-center bg-gradient-to-br from-[#2563EB]/10 via-[#06B6D4]/10 to-[#7C3AED]/10 p-6 text-center">
+                  <span className="font-display text-base font-semibold text-[#172554] dark:text-slate-100">
+                    {selectedProduct.title}
+                  </span>
+                </div>
+              )}
             </div>
             <div className="mt-4">
               <div className="flex items-center justify-between gap-2 text-xs">

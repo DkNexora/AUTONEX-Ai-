@@ -52,24 +52,31 @@ export function MediaVideoPlayer({
 
   const [isPlaying, setIsPlaying] = useState(autoplay);
   const [hasStarted, setHasStarted] = useState(autoplay);
+  const [videoReady, setVideoReady] = useState(false);
   const [isMuted, setIsMuted] = useState(muted);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
+    setIsMuted(muted);
+  }, [muted]);
+
+  useEffect(() => {
     setVideoFailed(false);
+    setVideoReady(false);
     setHasStarted(autoplay);
     setIsPlaying(autoplay);
   }, [activeVideoUrl, autoplay]);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [posterUrl]);
+  }, [resolvedPosterUrl]);
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !activeVideoUrl || videoFailed) return;
+    el.defaultMuted = isMuted;
     el.muted = isMuted;
     if (autoplay) {
       const p = el.play();
@@ -161,6 +168,17 @@ export function MediaVideoPlayer({
         usingPortraitMobileVideo ? 'aspect-[9/16] max-h-[540px] mx-auto' : ''
       } ${className}`}
     >
+      {/* Keep poster image stably mounted behind video while buffering */}
+      {resolvedPosterUrl && !imgFailed && !videoReady && (
+        <img
+          src={resolvedPosterUrl}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      )}
+
       <video
         ref={videoRef}
         src={activeVideoUrl}
@@ -168,20 +186,24 @@ export function MediaVideoPlayer({
         autoPlay={autoplay}
         loop={loop}
         muted={isMuted}
-        preload={lazy && !autoplay ? 'none' : 'metadata'}
+        preload={lazy && !autoplay ? 'none' : 'auto'}
         playsInline
+        onLoadedData={() => setVideoReady(true)}
+        onCanPlay={() => setVideoReady(true)}
         onPlay={() => {
           setHasStarted(true);
           setIsPlaying(true);
         }}
         onPause={() => setIsPlaying(false)}
         onError={() => setVideoFailed(true)}
-        className="h-full w-full object-cover"
+        className={`relative z-[1] h-full w-full object-cover transition-opacity duration-300 ${
+          videoReady ? 'opacity-100' : 'opacity-0'
+        }`}
       />
 
       {/* Thumbnail + Center Play Button when non-autoplay video hasn't started yet */}
       {!autoplay && !hasStarted && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35 transition-opacity">
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/35 transition-opacity">
           {resolvedPosterUrl && !imgFailed && (
             <img
               src={resolvedPosterUrl}

@@ -83,7 +83,9 @@ app.use(express.json({ limit: '2mb' }));
 
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-app.use('/uploads', express.static(UPLOAD_DIR));
+app.use('/uploads', express.static(UPLOAD_DIR), (_req, res) => {
+  res.status(404).json({ error: 'Uploaded media file not found.' });
+});
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

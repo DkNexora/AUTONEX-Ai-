@@ -25,6 +25,11 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [loading, setLoading] = useState(!product);
   const [error, setError] = useState<string | null>(null);
   const [mediaTab, setMediaTab] = useState<'image' | 'video'>('image');
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [product?.imageUrl]);
 
   useEffect(() => {
     const found = products.find((p) => p.slug === slug);
@@ -120,13 +125,20 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   showFullscreen={true}
                   className="aspect-[16/9] w-full rounded-xl"
                 />
-              ) : (
+              ) : !imgFailed && product.imageUrl ? (
                 <img
                   src={resolveAssetUrl(product.imageUrl)}
                   alt={product.title}
                   referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
                   className="aspect-[16/9] w-full rounded-xl object-cover"
                 />
+              ) : (
+                <div className="flex aspect-[16/9] w-full items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB]/10 via-[#06B6D4]/10 to-[#7C3AED]/10 p-6 text-center">
+                  <span className="font-display text-lg font-semibold text-[#172554] dark:text-slate-100">
+                    {product.title}
+                  </span>
+                </div>
               )}
             </div>
 
