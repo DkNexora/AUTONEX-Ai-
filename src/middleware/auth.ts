@@ -19,9 +19,34 @@ export interface AuthenticatedUser {
   mustChangePassword: boolean;
 }
 
+export class SessionBackendUnavailableError extends Error {
+  constructor(message = 'Session store is temporarily unavailable.') {
+    super(message);
+    this.name = 'SessionBackendUnavailableError';
+  }
+}
+
+export interface DbSessionRecord {
+  id: number;
+  tokenHash: string;
+  userId: number | null;
+  role: string;
+  email: string;
+  expiresAt: Date;
+  createdAt: Date;
+}
+
+export interface ResolvedAuthResult {
+  user: AuthenticatedUser;
+  source: 'db_session' | 'hmac' | 'firebase';
+  dbSession?: DbSessionRecord;
+}
+
 export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
   authToken?: string;
+  authSource?: 'db_session' | 'hmac' | 'firebase';
+  authDbSession?: DbSessionRecord;
 }
 
 export const CUSTOMER_COOKIE_NAME = 'anx_customer_session';
@@ -104,66 +129,115 @@ export async function getConfiguredAdminEmail(): Promise<string> {
   }
 }
 
-export async function resolveToken(token: string): Promise<AuthenticatedUser | null> {
+export async function resolveTokenWithMeta(token: string): Promise<ResolvedAuthResult | null> {
   if (!token) return null;
 
   // 1. Verify persisted PostgreSQL session record first (supports server restarts & revocation)
-  const dbSession = await getDbSessionByTokenHash(hashTokenSha256(token)).catch(() => null);
+  let dbSession: DbSessionRecord | null = null;
+  try {
+    dbSession = await getDbSessionByTokenHash(hashTokenSha256(token));
+  } catch (err) {
+    throw new SessionBackendUnavailableError(
+      err instanceof Error ? err.message : 'Unable to query session store.'
+    );
+  }
+
   if (dbSession) {
     if (dbSession.userId !== null) {
-      const dbUser = await getUserById(dbSession.userId);
+      let dbUser;
+      try {
+        dbUser = await getUserById(dbSession.userId);
+      } catch (err) {
+        throw new SessionBackendUnavailableError(
+          err instanceof Error ? err.message : 'Unable to load session user.'
+        );
+      }
       if (!dbUser) return null;
       return {
+        user: {
+          id: dbUser.id,
+          uid: dbUser.uid,
+          email: dbUser.email,
+          role: dbUser.role === 'admin' ? 'admin' : 'customer',
+          isBlocked: dbUser.isBlocked,
+          mustChangePassword: dbUser.mustChangePassword,
+        },
+        source: 'db_session',
+        dbSession,
+      };
+    }
+    if (dbSession.role === 'admin') {
+      let adminUser = null;
+      try {
+        adminUser = await getUserByEmail(dbSession.email);
+      } catch (err) {
+        throw new SessionBackendUnavailableError(
+          err instanceof Error ? err.message : 'Unable to load admin session profile.'
+        );
+      }
+      return {
+        user: {
+          id: adminUser?.id ?? null,
+          uid: adminUser?.uid ?? 'admin-console',
+          email: dbSession.email,
+          role: 'admin',
+          isBlocked: adminUser?.isBlocked ?? false,
+          mustChangePassword: adminUser?.mustChangePassword ?? false,
+        },
+        source: 'db_session',
+        dbSession,
+      };
+    }
+    return null;
+  }
+
+  // 2. Fallback: stateless HMAC token (requires valid AUTH_SESSION_SECRET match)
+  const customSession = verifySessionToken(token);
+  if (customSession) {
+    if (customSession.role === 'admin' && customSession.uid === 'admin-console') {
+      return {
+        user: {
+          id: null,
+          uid: 'admin-console',
+          email: customSession.email,
+          role: 'admin',
+          isBlocked: false,
+          mustChangePassword: false,
+        },
+        source: 'hmac',
+      };
+    }
+    let dbUser;
+    try {
+      dbUser = await getUserByUid(customSession.uid);
+    } catch (err) {
+      throw new SessionBackendUnavailableError(
+        err instanceof Error ? err.message : 'Unable to verify HMAC session user.'
+      );
+    }
+    if (!dbUser) return null;
+    return {
+      user: {
         id: dbUser.id,
         uid: dbUser.uid,
         email: dbUser.email,
         role: dbUser.role === 'admin' ? 'admin' : 'customer',
         isBlocked: dbUser.isBlocked,
         mustChangePassword: dbUser.mustChangePassword,
-      };
-    }
-    if (dbSession.role === 'admin') {
-      const adminUser = await getUserByEmail(dbSession.email).catch(() => null);
-      return {
-        id: adminUser?.id ?? null,
-        uid: adminUser?.uid ?? 'admin-console',
-        email: dbSession.email,
-        role: 'admin',
-        isBlocked: adminUser?.isBlocked ?? false,
-        mustChangePassword: adminUser?.mustChangePassword ?? false,
-      };
-    }
-    return null;
-  }
-
-  // 2. Fallback: stateless HMAC token (e.g. only if DB session row wasn't required)
-  const customSession = verifySessionToken(token);
-  if (customSession) {
-    if (customSession.role === 'admin' && customSession.uid === 'admin-console') {
-      return {
-        id: null,
-        uid: 'admin-console',
-        email: customSession.email,
-        role: 'admin',
-        isBlocked: false,
-        mustChangePassword: false,
-      };
-    }
-    const dbUser = await getUserByUid(customSession.uid);
-    if (!dbUser) return null;
-    return {
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-      role: dbUser.role === 'admin' ? 'admin' : 'customer',
-      isBlocked: dbUser.isBlocked,
-      mustChangePassword: dbUser.mustChangePassword,
+      },
+      source: 'hmac',
     };
   }
 
   // 3. Verify Firebase ID token (for Google Sign-In)
+  let decoded;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    decoded = await adminAuth.verifyIdToken(token);
+  } catch {
+    return null;
+  }
+
+  try {
     const email = (decoded.email || '').toLowerCase().trim();
     const adminEmail = await getConfiguredAdminEmail();
     const isAdminEmail = email !== '' && email === adminEmail;
@@ -174,16 +248,26 @@ export async function resolveToken(token: string): Promise<AuthenticatedUser | n
       role: isAdminEmail ? 'admin' : 'customer',
     });
     return {
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-      role: dbUser.role === 'admin' || isAdminEmail ? 'admin' : 'customer',
-      isBlocked: dbUser.isBlocked,
-      mustChangePassword: dbUser.mustChangePassword,
+      user: {
+        id: dbUser.id,
+        uid: dbUser.uid,
+        email: dbUser.email,
+        role: dbUser.role === 'admin' || isAdminEmail ? 'admin' : 'customer',
+        isBlocked: dbUser.isBlocked,
+        mustChangePassword: dbUser.mustChangePassword,
+      },
+      source: 'firebase',
     };
-  } catch {
-    return null;
+  } catch (err) {
+    throw new SessionBackendUnavailableError(
+      err instanceof Error ? err.message : 'Unable to synchronize verified Firebase user.'
+    );
   }
+}
+
+export async function resolveToken(token: string): Promise<AuthenticatedUser | null> {
+  const resolved = await resolveTokenWithMeta(token);
+  return resolved ? resolved.user : null;
 }
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -194,23 +278,30 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://www.autonexai.com',
 ];
 
+function normalizeOriginEntry(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
 export function isAllowedCorsOrigin(origin?: string | null): boolean {
   if (!origin) return false;
-  const normalized = origin.trim();
+  const normalized = normalizeOriginEntry(origin);
   if (!normalized) return false;
 
   const allowed = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
   if (process.env.APP_URL) {
-    try {
-      allowed.add(new URL(process.env.APP_URL).origin);
-    } catch {
-      // Ignore invalid APP_URL
-    }
+    const appOrigin = normalizeOriginEntry(process.env.APP_URL);
+    if (appOrigin) allowed.add(appOrigin);
   }
   if (process.env.CORS_ORIGINS) {
     for (const item of process.env.CORS_ORIGINS.split(',')) {
-      const t = item.trim();
-      if (t) allowed.add(t);
+      const originEntry = normalizeOriginEntry(item);
+      if (originEntry) allowed.add(originEntry);
     }
   }
 
@@ -283,46 +374,61 @@ export const requireAuth = async (
   next: NextFunction
 ) => {
   const authHeader = req.headers.authorization;
-  let token = '';
-  let fromCookie = false;
+  const candidateTokens: Array<{ token: string; fromCookie: boolean }> = [];
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice('Bearer '.length).trim();
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) candidateTokens.push({ token: bearer, fromCookie: false });
   } else {
     const cookies = parseCookies(req.headers.cookie);
     if (cookies[CUSTOMER_COOKIE_NAME]) {
-      token = cookies[CUSTOMER_COOKIE_NAME];
-      fromCookie = true;
-    } else if (cookies[ADMIN_COOKIE_NAME]) {
-      token = cookies[ADMIN_COOKIE_NAME];
-      fromCookie = true;
+      candidateTokens.push({ token: cookies[CUSTOMER_COOKIE_NAME], fromCookie: true });
+    }
+    if (cookies[ADMIN_COOKIE_NAME]) {
+      candidateTokens.push({ token: cookies[ADMIN_COOKIE_NAME], fromCookie: true });
     }
   }
 
-  if (!token) {
+  if (candidateTokens.length === 0) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
 
-  if (fromCookie && !verifyCsrfForCookieMutation(req)) {
+  if (candidateTokens.some((c) => c.fromCookie) && !verifyCsrfForCookieMutation(req)) {
     res.status(403).json({ error: 'CSRF validation failed.' });
     return;
   }
 
   try {
-    const resolved = await resolveToken(token);
+    let resolved: ResolvedAuthResult | null = null;
+    let matchedToken = '';
+    for (const candidate of candidateTokens) {
+      const attempt = await resolveTokenWithMeta(candidate.token);
+      if (attempt) {
+        resolved = attempt;
+        matchedToken = candidate.token;
+        break;
+      }
+    }
+
     if (!resolved) {
       res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
       return;
     }
-    if (resolved.isBlocked) {
+    if (resolved.user.isBlocked) {
       res.status(403).json({ error: 'Your account has been suspended. Please contact support.' });
       return;
     }
-    req.authUser = resolved;
-    req.authToken = token;
+    req.authUser = resolved.user;
+    req.authToken = matchedToken;
+    req.authSource = resolved.source;
+    req.authDbSession = resolved.dbSession;
     next();
-  } catch {
+  } catch (err) {
+    if (err instanceof SessionBackendUnavailableError) {
+      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+      return;
+    }
     res.status(401).json({ error: 'Authentication verification failed.' });
   }
 };
@@ -357,23 +463,29 @@ export const requireAdmin = async (
   }
 
   try {
-    const resolved = await resolveToken(token);
+    const resolved = await resolveTokenWithMeta(token);
     if (!resolved) {
       res.status(401).json({ error: 'Invalid or expired admin session.' });
       return;
     }
-    if (resolved.isBlocked) {
+    if (resolved.user.isBlocked) {
       res.status(403).json({ error: 'Account suspended.' });
       return;
     }
-    if (resolved.role !== 'admin') {
+    if (resolved.user.role !== 'admin') {
       res.status(403).json({ error: 'Administrator privileges required.' });
       return;
     }
-    req.authUser = resolved;
+    req.authUser = resolved.user;
     req.authToken = token;
+    req.authSource = resolved.source;
+    req.authDbSession = resolved.dbSession;
     next();
-  } catch {
+  } catch (err) {
+    if (err instanceof SessionBackendUnavailableError) {
+      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+      return;
+    }
     res.status(401).json({ error: 'Administrator verification failed.' });
   }
 };

@@ -41,6 +41,9 @@ interface AppContextValue {
   adminAuthReady: boolean;
   isAdminAuthenticated: boolean;
   adminMustChangePassword: boolean;
+  adminNeedsFirstRunClaim: boolean;
+  adminSessionError: string | null;
+  refreshAdminSession: () => Promise<void>;
   signInWithGoogle: () => Promise<UserProfile>;
   loginCustomer: (email: string, password: string) => Promise<UserProfile>;
   registerCustomer: (payload: {
@@ -130,6 +133,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminCookieAuthenticated, setAdminCookieAuthenticated] = useState(false);
   const [adminMustChangePassword, setAdminMustChangePassword] = useState(false);
+  const [adminNeedsFirstRunClaim, setAdminNeedsFirstRunClaim] = useState(false);
+  const [adminSessionError, setAdminSessionError] = useState<string | null>(null);
   const [adminAuthReady, setAdminAuthReady] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
@@ -229,8 +234,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Hydrate persisted PostgreSQL HttpOnly cookie customer session on load/refresh
   useEffect(() => {
     fetch(resolveApiUrl('/api/auth/session'), { credentials: 'include' })
-      .then((res) => readJsonSafe<{ authenticated?: boolean; user?: UserProfile | null }>(res))
-      .then((data) => {
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await readJsonSafe<{ authenticated?: boolean; user?: UserProfile | null }>(res);
         if (data?.authenticated && data.user) {
           setCustomerCookieAuthenticated(true);
           setUser(data.user);
@@ -239,12 +245,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .catch(() => {
-        setCustomerCookieAuthenticated(false);
+        // Keep existing state on transient network failure
       })
       .finally(() => setCustomerAuthReady(true));
   }, []);
 
-  // Synchronize Firebase Auth session in memory
+  // Synchronize Firebase Auth session in memory & bind persisted PostgreSQL cookie session
   useEffect(() => {
     if (!auth) return;
     const unsub = onIdTokenChanged(auth, async (fbUser) => {
@@ -264,8 +270,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           credentials: 'include',
         });
         if (res.ok) {
-          const data = await res.json();
-          if (data.user) setUser(data.user);
+          const data = await readJsonSafe<{
+            user?: UserProfile;
+            token?: string;
+          }>(res);
+          if (data.user) {
+            setUser(data.user);
+            if (data.user.role === 'admin') {
+              if (data.token) setAdminToken(data.token);
+              setAdminCookieAuthenticated(true);
+              setAdminMustChangePassword(Boolean(data.user.mustChangePassword));
+              setAdminSessionError(null);
+            } else {
+              if (data.token) setCustomerToken(data.token);
+              setCustomerCookieAuthenticated(true);
+            }
+          }
         }
       } catch {
         // Ignore silent background token refresh errors
@@ -274,21 +294,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
+  const refreshAdminSession = useCallback(async () => {
+    try {
+      const headers = new Headers();
+      if (adminToken) {
+        headers.set('Authorization', `Bearer ${adminToken}`);
+      }
+      const res = await fetch(resolveApiUrl('/api/admin/session'), {
+        headers,
+        credentials: 'include',
+      });
+      const data = await readJsonSafe<{
+        authenticated?: boolean;
+        mustChangePassword?: boolean;
+        needsFirstRunClaim?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setAdminSessionError(data?.error || 'Unable to reach authentication server.');
+        return;
+      }
+      setAdminSessionError(null);
+      setAdminCookieAuthenticated(Boolean(data?.authenticated));
+      setAdminMustChangePassword(Boolean(data?.mustChangePassword));
+      setAdminNeedsFirstRunClaim(Boolean(data?.needsFirstRunClaim));
+    } catch {
+      setAdminSessionError('Network error while checking administrator session.');
+    } finally {
+      setAdminAuthReady(true);
+    }
+  }, [adminToken]);
+
   // Hydrate persisted PostgreSQL HttpOnly cookie admin session on load/refresh
   useEffect(() => {
-    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'include' })
-      .then((res) =>
-        readJsonSafe<{ authenticated?: boolean; mustChangePassword?: boolean }>(res)
-      )
-      .then((data) => {
-        setAdminCookieAuthenticated(Boolean(data?.authenticated));
-        setAdminMustChangePassword(Boolean(data?.mustChangePassword));
-      })
-      .catch(() => {
-        setAdminCookieAuthenticated(false);
-      })
-      .finally(() => setAdminAuthReady(true));
-  }, []);
+    refreshAdminSession();
+  }, [refreshAdminSession]);
 
   const activeCustomerToken = customerToken || firebaseToken;
   const isCustomerAuthenticated = Boolean(
@@ -341,11 +381,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       credentials: 'include',
     });
-    const data = await readJsonSafe<{ user?: UserProfile; error?: string }>(res);
+    const data = await readJsonSafe<{ user?: UserProfile; token?: string; error?: string }>(res);
     if (!res.ok || !data.user) {
       throw new Error(data.error || 'Google Sign-In failed.');
     }
     setUser(data.user);
+    if (data.user.role === 'admin') {
+      if (data.token) setAdminToken(data.token);
+      setAdminCookieAuthenticated(true);
+      setAdminMustChangePassword(Boolean(data.user.mustChangePassword));
+      setAdminSessionError(null);
+    } else {
+      if (data.token) setCustomerToken(data.token);
+      setCustomerCookieAuthenticated(true);
+    }
     notify(`Signed in as ${data.user.fullName || data.user.email}`, 'success');
     return data.user as UserProfile;
   }, [notify]);
@@ -641,6 +690,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       adminAuthReady,
       isAdminAuthenticated,
       adminMustChangePassword,
+      adminNeedsFirstRunClaim,
+      adminSessionError,
+      refreshAdminSession,
       signInWithGoogle,
       loginCustomer,
       registerCustomer,
@@ -679,6 +731,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       adminAuthReady,
       isAdminAuthenticated,
       adminMustChangePassword,
+      adminNeedsFirstRunClaim,
+      adminSessionError,
+      refreshAdminSession,
       signInWithGoogle,
       loginCustomer,
       registerCustomer,

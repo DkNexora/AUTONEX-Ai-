@@ -814,6 +814,17 @@ export async function getDbSessionByTokenHash(tokenHash: string) {
   }
 }
 
+export async function updateDbSessionExpiry(sessionId: number, expiresAt: Date) {
+  try {
+    await db
+      .update(sessions)
+      .set({ expiresAt })
+      .where(eq(sessions.id, sessionId));
+  } catch (error) {
+    throw dbError('Failed to renew session expiration:', error);
+  }
+}
+
 export async function deleteDbSessionByTokenHash(tokenHash: string) {
   try {
     await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));

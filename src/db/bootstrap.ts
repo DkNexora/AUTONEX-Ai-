@@ -2,12 +2,36 @@ import { pool } from './index.ts';
 
 let schemaBootstrapped = false;
 
+const REQUIRED_TABLES = [
+  'users',
+  'sessions',
+  'password_reset_tokens',
+  'products',
+  'categories',
+  'orders',
+  'banners',
+  'monthly_offers',
+  'website_settings',
+  'contact_messages',
+  'custom_orders',
+];
+
 /**
  * Ensures PostgreSQL tables defined in schema.ts exist on fresh database deployments.
- * Uses idempotent CREATE TABLE IF NOT EXISTS so existing databases and data are untouched.
+ * Checks table presence first so restricted runtime DB users do not run unnecessary DDL,
+ * and uses idempotent CREATE TABLE IF NOT EXISTS on fresh databases.
  */
 export async function ensureSchemaInitialized(): Promise<void> {
   if (schemaBootstrapped) return;
+
+  const existingRes = await pool.query<{ table_name: string }>(
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+  );
+  const existing = new Set(existingRes.rows.map((r) => r.table_name));
+  if (REQUIRED_TABLES.every((t) => existing.has(t))) {
+    schemaBootstrapped = true;
+    return;
+  }
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (

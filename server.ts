@@ -50,6 +50,7 @@ import {
   updateBanner,
   updateCategory,
   updateCustomerProfile,
+  updateDbSessionExpiry,
   updateMonthlyOffer,
   updateOrderAdmin,
   updateProduct,
@@ -68,16 +69,18 @@ import { pool } from './src/db/index.ts';
 import {
   ADMIN_COOKIE_NAME,
   CUSTOMER_COOKIE_NAME,
+  SessionBackendUnavailableError,
   clearSessionCookie,
   isAllowedCorsOrigin,
   optionalAuth,
   parseCookies,
   requireAdmin,
   requireAuth,
-  resolveToken,
+  resolveTokenWithMeta,
   setSessionCookie,
   verifyCsrfForCookieMutation,
   type AuthRequest,
+  type DbSessionRecord,
 } from './src/middleware/auth.ts';
 
 const app = express();
@@ -884,7 +887,27 @@ app.post('/api/custom-orders', orderLimiter, async (req, res) => {
 
 // ==================== CUSTOMER AUTH & PANEL ROUTES ====================
 
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const MAX_SESSION_LIFETIME_SECONDS = 60 * 60 * 24 * 30; // 30 days hard cap from creation
+const SESSION_RENEWAL_THRESHOLD_MS = 60 * 60 * 24 * 3 * 1000; // Renew when < 3 days remain
+
+let dbBootstrapPromise: Promise<void> | null = null;
+let dbBootstrapReady = false;
+
+async function ensureDbReady(): Promise<void> {
+  if (dbBootstrapReady) return;
+  if (!dbBootstrapPromise) {
+    dbBootstrapPromise = (async () => {
+      await ensureSchemaInitialized();
+      await ensureAdminAccountBootstrapped(hashPassword);
+      dbBootstrapReady = true;
+    })().catch((err) => {
+      dbBootstrapPromise = null;
+      throw err;
+    });
+  }
+  await dbBootstrapPromise;
+}
 
 async function issuePersistedSession(params: {
   req: express.Request;
@@ -894,6 +917,13 @@ async function issuePersistedSession(params: {
   role: 'customer' | 'admin';
   email: string;
 }) {
+  // Revoke any existing session cookie in the same browser to prevent duplicate/conflicting rows
+  const existingCookies = parseCookies(params.req.headers.cookie);
+  const previousToken = existingCookies[params.cookieName];
+  if (previousToken) {
+    await deleteDbSessionByTokenHash(hashTokenSha256(previousToken)).catch(() => {});
+  }
+
   const rawToken = generateOpaqueToken();
   const tokenHash = hashTokenSha256(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
@@ -906,6 +936,38 @@ async function issuePersistedSession(params: {
   });
   setSessionCookie(params.req, params.res, params.cookieName, rawToken, SESSION_TTL_SECONDS);
   return rawToken;
+}
+
+async function maybeRenewDbSession(params: {
+  dbSession?: DbSessionRecord;
+  req: express.Request;
+  res: express.Response;
+  cookieName: string;
+  rawToken: string;
+  sendCookie: boolean;
+}): Promise<void> {
+  const { dbSession, req, res, cookieName, rawToken, sendCookie } = params;
+  if (!dbSession) return;
+  const nowMs = Date.now();
+  const expiresMs = new Date(dbSession.expiresAt).getTime();
+  const createdMs = new Date(dbSession.createdAt).getTime();
+  const maxAllowedMs = createdMs + MAX_SESSION_LIFETIME_SECONDS * 1000;
+  const remainingMs = expiresMs - nowMs;
+
+  if (remainingMs <= 0 || remainingMs >= SESSION_RENEWAL_THRESHOLD_MS || expiresMs >= maxAllowedMs) {
+    return;
+  }
+
+  const nextExpiryMs = Math.min(nowMs + SESSION_TTL_SECONDS * 1000, maxAllowedMs);
+  if (nextExpiryMs - expiresMs <= 60_000) {
+    return;
+  }
+
+  await updateDbSessionExpiry(dbSession.id, new Date(nextExpiryMs)).catch(() => {});
+  if (sendCookie) {
+    const remainingSec = Math.max(60, Math.floor((nextExpiryMs - nowMs) / 1000));
+    setSessionCookie(req, res, cookieName, rawToken, remainingSec);
+  }
 }
 
 app.post('/api/auth/register', authLimiter, async (req, res) => {
@@ -1022,6 +1084,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
 
 app.get('/api/auth/session', async (req, res) => {
   try {
+    await ensureDbReady();
     const authHeader = req.headers.authorization;
     let token = '';
     if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -1034,22 +1097,36 @@ app.get('/api/auth/session', async (req, res) => {
       res.json({ authenticated: false, user: null });
       return;
     }
-    const resolved = await resolveToken(token);
-    if (!resolved || resolved.isBlocked || resolved.role === 'admin' || !resolved.id) {
+    const resolved = await resolveTokenWithMeta(token);
+    if (!resolved || resolved.user.isBlocked || resolved.user.role === 'admin' || !resolved.user.id) {
       if (!authHeader) clearSessionCookie(req, res, CUSTOMER_COOKIE_NAME);
       res.json({ authenticated: false, user: null });
       return;
     }
-    const dbUser = await getUserById(resolved.id);
+    const dbUser = await getUserById(resolved.user.id);
     if (!dbUser || dbUser.isBlocked) {
       if (!authHeader) clearSessionCookie(req, res, CUSTOMER_COOKIE_NAME);
       res.json({ authenticated: false, user: null });
       return;
     }
+    if (resolved.dbSession) {
+      await maybeRenewDbSession({
+        dbSession: resolved.dbSession,
+        req,
+        res,
+        cookieName: CUSTOMER_COOKIE_NAME,
+        rawToken: token,
+        sendCookie: !authHeader,
+      });
+    }
     const { passwordHash: _ph, ...safeUser } = dbUser;
     res.json({ authenticated: true, user: safeUser });
-  } catch {
-    res.json({ authenticated: false, user: null });
+  } catch (err) {
+    if (err instanceof SessionBackendUnavailableError || err instanceof Error) {
+      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+      return;
+    }
+    res.status(503).json({ error: 'Session verification service temporarily unavailable.' });
   }
 });
 
@@ -1173,6 +1250,7 @@ app.post('/api/auth/reset-password', authLimiter, async (req, res) => {
 
 app.post('/api/auth/firebase-sync', authLimiter, requireAuth, async (req: AuthRequest, res) => {
   try {
+    await ensureDbReady();
     if (!req.authUser?.id) {
       res.status(400).json({ error: 'Invalid user session.' });
       return;
@@ -1182,8 +1260,38 @@ app.post('/api/auth/firebase-sync', authLimiter, requireAuth, async (req: AuthRe
       res.status(404).json({ error: 'User profile not found.' });
       return;
     }
+
+    const cookieName = dbUser.role === 'admin' ? ADMIN_COOKIE_NAME : CUSTOMER_COOKIE_NAME;
+    const cookies = parseCookies(req.headers.cookie);
+    const existingCookieToken = cookies[cookieName] || '';
+    let existingValid = false;
+    if (existingCookieToken) {
+      const existingResolved = await resolveTokenWithMeta(existingCookieToken).catch(() => null);
+      if (
+        existingResolved &&
+        existingResolved.user.id === dbUser.id &&
+        existingResolved.user.role === dbUser.role
+      ) {
+        existingValid = true;
+      }
+    }
+
+    const sessionToken = existingValid
+      ? undefined
+      : await issuePersistedSession({
+          req,
+          res,
+          cookieName,
+          userId: dbUser.id,
+          role: dbUser.role === 'admin' ? 'admin' : 'customer',
+          email: dbUser.email,
+        });
+
     const { passwordHash: _ph, ...safeUser } = dbUser;
-    res.json({ user: safeUser });
+    res.json({
+      user: safeUser,
+      ...(sessionToken ? { token: sessionToken } : {}),
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to synchronize account';
     res.status(500).json({ error: message });
@@ -1282,6 +1390,7 @@ app.get('/api/customer/orders', requireAuth, async (req: AuthRequest, res) => {
 // ==================== ADMIN AUTH & CONSOLE ROUTES ====================
 
 async function buildAdminSessionResponse(req: express.Request, res: express.Response) {
+  await ensureDbReady();
   const adminUser = await ensureAdminAccountBootstrapped(hashPassword);
   const settings = await getOrCreateWebsiteSettings();
   const envPasscodeSet = Boolean(
@@ -1314,19 +1423,29 @@ async function buildAdminSessionResponse(req: express.Request, res: express.Resp
   } | null = null;
 
   if (token) {
-    const resolved = await resolveToken(token);
-    if (resolved && !resolved.isBlocked && resolved.role === 'admin') {
+    const resolved = await resolveTokenWithMeta(token);
+    if (resolved && !resolved.user.isBlocked && resolved.user.role === 'admin') {
       const envPasscodeActive = Boolean((process.env.ADMIN_PASSCODE || '').trim());
       authenticated = true;
-      mustChangePassword = envPasscodeActive ? false : resolved.mustChangePassword;
+      mustChangePassword = envPasscodeActive ? false : resolved.user.mustChangePassword;
       sessionUser = {
-        id: resolved.id ?? 0,
-        uid: resolved.uid,
-        email: resolved.email,
+        id: resolved.user.id ?? 0,
+        uid: resolved.user.uid,
+        email: resolved.user.email,
         fullName: settings.adminName || 'AUTONEX AI Administrator',
         role: 'admin',
         mustChangePassword,
       };
+      if (resolved.dbSession) {
+        await maybeRenewDbSession({
+          dbSession: resolved.dbSession,
+          req,
+          res,
+          cookieName: ADMIN_COOKIE_NAME,
+          rawToken: token,
+          sendCookie: !authHeader,
+        });
+      }
     } else if (!authHeader) {
       clearSessionCookie(req, res, ADMIN_COOKIE_NAME);
     }
@@ -1345,8 +1464,12 @@ app.get('/api/admin/auth-status', async (req, res) => {
   try {
     res.json(await buildAdminSessionResponse(req, res));
   } catch (error: unknown) {
+    if (error instanceof SessionBackendUnavailableError) {
+      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+      return;
+    }
     const message = error instanceof Error ? error.message : 'Failed to inspect admin status';
-    res.status(500).json({ error: message });
+    res.status(503).json({ error: message });
   }
 });
 
@@ -1354,8 +1477,12 @@ app.get('/api/admin/session', async (req, res) => {
   try {
     res.json(await buildAdminSessionResponse(req, res));
   } catch (error: unknown) {
+    if (error instanceof SessionBackendUnavailableError) {
+      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+      return;
+    }
     const message = error instanceof Error ? error.message : 'Failed to verify admin session';
-    res.status(500).json({ error: message });
+    res.status(503).json({ error: message });
   }
 });
 
@@ -2787,14 +2914,18 @@ async function startServer() {
     }
   }
 
-  await ensureSchemaInitialized()
-    .then(() => ensureAdminAccountBootstrapped(hashPassword))
-    .catch((err) => {
-      console.warn(
-        'Database bootstrap deferred until database is ready:',
-        err instanceof Error ? err.message : err
-      );
-    });
+  if (process.env.NODE_ENV === 'production' && !(process.env.AUTH_SESSION_SECRET || '').trim()) {
+    console.warn(
+      'AUTH_SESSION_SECRET is not set; ephemeral fallback secret active for HMAC tokens (PostgreSQL sessions remain active).'
+    );
+  }
+
+  await ensureDbReady().catch((err) => {
+    console.warn(
+      'Database bootstrap deferred until database is ready:',
+      err instanceof Error ? err.message : err
+    );
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`AUTONEX AI server listening on http://0.0.0.0:${PORT}`);

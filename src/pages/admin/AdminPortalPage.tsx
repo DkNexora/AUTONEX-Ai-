@@ -24,7 +24,7 @@ import {
 import { Link, useRouter } from '../../lib/router.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { convertInrToUsd, formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
-import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../../lib/assetUrl.ts';
+import { readJsonSafe, resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { AdminDashboardStats, ContactMessage } from '../../types.ts';
 import { AdminProductsTab } from './AdminProductsTab.tsx';
 import { AdminOrdersTab } from './AdminOrdersTab.tsx';
@@ -57,6 +57,9 @@ export function AdminPortalPage() {
     isAdminAuthenticated,
     adminAuthReady,
     adminMustChangePassword,
+    adminNeedsFirstRunClaim,
+    adminSessionError,
+    refreshAdminSession,
     loginAdmin,
     claimAdmin,
     changeAdminPassword,
@@ -72,8 +75,6 @@ export function AdminPortalPage() {
 
   const cleanPath = path.replace(/\/+$/, '') || '/admin';
 
-  const [needsFirstRunClaim, setNeedsFirstRunClaim] = useState(false);
-  const [checkingAuthStatus, setCheckingAuthStatus] = useState(true);
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -91,6 +92,10 @@ export function AdminPortalPage() {
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [loadingStats, setLoadingStats] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const needsFirstRunClaim = adminNeedsFirstRunClaim;
+  const checkingAuthStatus = !adminAuthReady;
 
   const activeTab: AdminTab =
     cleanPath === '/admin/products/new'
@@ -129,19 +134,10 @@ export function AdminPortalPage() {
     }
   }, [adminAuthReady, isAdminAuthenticated, cleanPath, navigate]);
 
-  useEffect(() => {
-    fetch(resolveApiUrl('/api/admin/session'), { credentials: 'include' })
-      .then((res) => readJsonSafe<{ needsFirstRunClaim?: boolean }>(res))
-      .then((data) => {
-        setNeedsFirstRunClaim(Boolean(data.needsFirstRunClaim));
-      })
-      .catch(() => {})
-      .finally(() => setCheckingAuthStatus(false));
-  }, [isAdminAuthenticated]);
-
   const loadDashboard = useCallback(async () => {
     if (!isAdminAuthenticated || adminMustChangePassword) return;
     setLoadingStats(true);
+    setDashboardError(null);
     try {
       const [statsRes, msgRes] = await Promise.all([
         authFetch('/api/admin/dashboard', {}, true),
@@ -149,11 +145,16 @@ export function AdminPortalPage() {
       ]);
       if (statsRes.ok) {
         setStats(await statsRes.json());
+      } else if (statsRes.status !== 401) {
+        const errPayload = await readJsonSafe<{ error?: string }>(statsRes);
+        setDashboardError(errPayload.error || 'Unable to load dashboard analytics.');
       }
       if (msgRes.ok) {
         const m = await msgRes.json();
         setMessages(Array.isArray(m) ? m : []);
       }
+    } catch {
+      setDashboardError('Network error while loading dashboard data. Please retry.');
     } finally {
       setLoadingStats(false);
     }
@@ -188,7 +189,7 @@ export function AdminPortalPage() {
     try {
       if (needsFirstRunClaim) {
         await claimAdmin(adminEmail.trim(), adminPassword);
-        setNeedsFirstRunClaim(false);
+        await refreshAdminSession();
       } else {
         await loginAdmin(adminEmail.trim(), adminPassword);
       }
@@ -343,9 +344,9 @@ export function AdminPortalPage() {
                 : 'Sign in with your administrator email and password to access the dashboard.'}
           </p>
 
-          {authError && (
+          {(authError || adminSessionError) && (
             <div className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-200">
-              {authError}
+              {authError || adminSessionError}
             </div>
           )}
 
@@ -733,6 +734,19 @@ export function AdminPortalPage() {
                   and top products.
                 </p>
               </div>
+
+              {dashboardError && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200">
+                  <span>{dashboardError}</span>
+                  <button
+                    type="button"
+                    onClick={loadDashboard}
+                    className="rounded-md bg-amber-900/10 px-3 py-1 font-semibold hover:bg-amber-900/20 dark:bg-amber-400/15"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
               {/* 7 Dashboard Statistics */}
               {loadingStats || !stats ? (
