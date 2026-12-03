@@ -137,9 +137,10 @@ export async function resolveTokenWithMeta(token: string): Promise<ResolvedAuthR
   try {
     dbSession = await getDbSessionByTokenHash(hashTokenSha256(token));
   } catch (err) {
-    throw new SessionBackendUnavailableError(
-      err instanceof Error ? err.message : 'Unable to query session store.'
-    );
+    const msg = err instanceof Error && err.message.trim()
+      ? err.message
+      : 'Database temporarily unavailable. Please try again.';
+    throw new SessionBackendUnavailableError(msg);
   }
 
   if (dbSession) {
@@ -148,9 +149,10 @@ export async function resolveTokenWithMeta(token: string): Promise<ResolvedAuthR
       try {
         dbUser = await getUserById(dbSession.userId);
       } catch (err) {
-        throw new SessionBackendUnavailableError(
-          err instanceof Error ? err.message : 'Unable to load session user.'
-        );
+        const msg = err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Database temporarily unavailable. Please try again.';
+        throw new SessionBackendUnavailableError(msg);
       }
       if (!dbUser) return null;
       return {
@@ -171,9 +173,10 @@ export async function resolveTokenWithMeta(token: string): Promise<ResolvedAuthR
       try {
         adminUser = await getUserByEmail(dbSession.email);
       } catch (err) {
-        throw new SessionBackendUnavailableError(
-          err instanceof Error ? err.message : 'Unable to load admin session profile.'
-        );
+        const msg = err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Database temporarily unavailable. Please try again.';
+        throw new SessionBackendUnavailableError(msg);
       }
       return {
         user: {

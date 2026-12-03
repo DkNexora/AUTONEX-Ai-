@@ -1,5 +1,5 @@
 import { asc, and, desc, eq, gt, ilike, isNull, lt, or, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, formatSafeDbError } from './index.ts';
 import {
   banners,
   categories,
@@ -15,8 +15,29 @@ import {
   type SocialLinks,
 } from './schema.ts';
 
+export class DatabaseUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly diagnosticCode: string;
+
+  constructor(
+    message = 'Database temporarily unavailable. Please try again.',
+    options?: { cause?: unknown; diagnosticCode?: string }
+  ) {
+    super(message, { cause: options?.cause });
+    this.name = 'DatabaseUnavailableError';
+    this.diagnosticCode = options?.diagnosticCode || 'DB_UNAVAILABLE';
+  }
+}
+
 function dbError(message: string, error: unknown): Error {
-  console.error(message, error);
+  const diag = formatSafeDbError(error);
+  console.error(`${message} [${diag.code}] ${diag.reason}`);
+  if (diag.isConnectivityError) {
+    return new DatabaseUnavailableError('Database temporarily unavailable. Please try again.', {
+      cause: error,
+      diagnosticCode: diag.code,
+    });
+  }
   return new Error('Database operation failed. Please try again later.', { cause: error });
 }
 

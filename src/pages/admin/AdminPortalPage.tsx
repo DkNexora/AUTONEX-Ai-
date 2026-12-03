@@ -82,6 +82,7 @@ export function AdminPortalPage() {
   const [newResetPassword, setNewResetPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [retryingSession, setRetryingSession] = useState(false);
 
   const [currentForcedPassword, setCurrentForcedPassword] = useState('');
   const [newForcedPassword, setNewForcedPassword] = useState('');
@@ -345,8 +346,25 @@ export function AdminPortalPage() {
           </p>
 
           {(authError || adminSessionError) && (
-            <div className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-200">
-              {authError || adminSessionError}
+            <div className="mt-5 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-200">
+              <span>{authError || adminSessionError}</span>
+              {adminSessionError && !authError && (
+                <button
+                  type="button"
+                  disabled={retryingSession}
+                  onClick={async () => {
+                    setRetryingSession(true);
+                    try {
+                      await refreshAdminSession();
+                    } finally {
+                      setRetryingSession(false);
+                    }
+                  }}
+                  className="shrink-0 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:bg-red-900/40 dark:text-red-200 dark:hover:bg-red-900/70"
+                >
+                  {retryingSession ? 'Retrying...' : 'Retry Connection'}
+                </button>
+              )}
             </div>
           )}
 

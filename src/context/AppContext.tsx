@@ -311,7 +311,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         error?: string;
       }>(res);
       if (!res.ok) {
-        setAdminSessionError(data?.error || 'Unable to reach authentication server.');
+        const errMsg = typeof data?.error === 'string' ? data.error.trim() : '';
+        setAdminSessionError(errMsg || 'Database temporarily unavailable. Please try again.');
         return;
       }
       setAdminSessionError(null);
@@ -575,6 +576,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setAdminToken(data.token);
       setAdminCookieAuthenticated(true);
+      setAdminSessionError(null);
       setAdminMustChangePassword(Boolean(data.user?.mustChangePassword));
       notify('Signed in to Admin Console.', 'success');
     },
@@ -598,6 +600,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setAdminToken(data.token);
       setAdminCookieAuthenticated(true);
+      setAdminSessionError(null);
+      setAdminNeedsFirstRunClaim(false);
       setAdminMustChangePassword(false);
       notify('Admin credentials configured and signed in.', 'success');
     },

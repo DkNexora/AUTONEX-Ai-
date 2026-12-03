@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DatabaseUnavailableError,
   consumePasswordResetToken,
   createBanner,
   createCategory,
@@ -65,7 +66,7 @@ import {
 } from './src/lib/auth-crypto.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { ensureSchemaInitialized } from './src/db/bootstrap.ts';
-import { pool } from './src/db/index.ts';
+import { formatSafeDbError, getSafeDbConnectionMeta, pool } from './src/db/index.ts';
 import {
   ADMIN_COOKIE_NAME,
   CUSTOMER_COOKIE_NAME,
@@ -149,13 +150,37 @@ app.get('/api/health', async (_req, res) => {
       database: 'connected',
       timestamp: new Date().toISOString(),
     });
-  } catch {
+  } catch (error: unknown) {
+    const diag = formatSafeDbError(error);
+    console.error(`[/api/health] Database check failed [${diag.code}]: ${diag.reason}`);
     res.status(503).json({
       status: 'error',
       database: 'disconnected',
     });
   }
 });
+
+function respondWithSafeRouteError(
+  res: express.Response,
+  error: unknown,
+  fallbackMessage: string,
+  logContext?: string
+) {
+  const diag = formatSafeDbError(error);
+  if (logContext) {
+    console.error(`[${logContext}] [${diag.code}] ${diag.reason}`);
+  }
+  if (
+    error instanceof DatabaseUnavailableError ||
+    error instanceof SessionBackendUnavailableError ||
+    diag.isConnectivityError
+  ) {
+    res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+    return;
+  }
+  const rawMessage = error instanceof Error ? error.message.trim() : '';
+  res.status(500).json({ error: rawMessage || fallbackMessage });
+}
 
 app.use('/api', apiLimiter);
 
@@ -570,8 +595,7 @@ app.get('/api/storefront', async (_req, res) => {
       products: enrichedProducts,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to load storefront data';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Failed to load storefront data', '/api/storefront');
   }
 });
 
@@ -598,8 +622,7 @@ app.get('/api/products', async (req, res) => {
 
     res.json(items.map((p) => enrichProduct(p, activeMonthlyOffers, nowMs, rate)));
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to load products';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Failed to load products', '/api/products');
   }
 });
 
@@ -629,8 +652,7 @@ app.get('/api/products/:slug', async (req, res) => {
 
     res.json(enrichProduct(product, activeMonthlyOffers, nowMs, rate));
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to load product';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Failed to load product', '/api/products/:slug');
   }
 });
 
@@ -972,6 +994,7 @@ async function maybeRenewDbSession(params: {
 
 app.post('/api/auth/register', authLimiter, async (req, res) => {
   try {
+    await ensureDbReady();
     const body = req.body ?? {};
     const fullName = String(body.fullName || '').trim();
     const email = String(body.email || '').toLowerCase().trim();
@@ -1031,13 +1054,13 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
     const { passwordHash: _ph, ...safeUser } = user;
     res.status(201).json({ token, user: safeUser });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Registration failed';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Registration failed', '/api/auth/register');
   }
 });
 
 app.post('/api/auth/login', authLimiter, async (req, res) => {
   try {
+    await ensureDbReady();
     const body = req.body ?? {};
     const email = String(body.email || '').toLowerCase().trim();
     const password = String(body.password || '');
@@ -1077,8 +1100,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     const { passwordHash: _ph, ...safeUser } = user;
     res.json({ token, user: safeUser });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Login failed';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Login failed', '/api/auth/login');
   }
 });
 
@@ -1122,11 +1144,9 @@ app.get('/api/auth/session', async (req, res) => {
     const { passwordHash: _ph, ...safeUser } = dbUser;
     res.json({ authenticated: true, user: safeUser });
   } catch (err) {
-    if (err instanceof SessionBackendUnavailableError || err instanceof Error) {
-      res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
-      return;
-    }
-    res.status(503).json({ error: 'Session verification service temporarily unavailable.' });
+    const diag = formatSafeDbError(err);
+    console.error(`[/api/auth/session] [${diag.code}] ${diag.reason}`);
+    res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
   }
 });
 
@@ -1464,12 +1484,18 @@ app.get('/api/admin/auth-status', async (req, res) => {
   try {
     res.json(await buildAdminSessionResponse(req, res));
   } catch (error: unknown) {
-    if (error instanceof SessionBackendUnavailableError) {
+    const diag = formatSafeDbError(error);
+    console.error(`[/api/admin/auth-status] [${diag.code}] ${diag.reason}`);
+    if (
+      error instanceof SessionBackendUnavailableError ||
+      error instanceof DatabaseUnavailableError ||
+      diag.isConnectivityError
+    ) {
       res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
       return;
     }
-    const message = error instanceof Error ? error.message : 'Failed to inspect admin status';
-    res.status(503).json({ error: message });
+    const rawMsg = error instanceof Error ? error.message.trim() : '';
+    res.status(503).json({ error: rawMsg || 'Database temporarily unavailable. Please try again.' });
   }
 });
 
@@ -1477,12 +1503,18 @@ app.get('/api/admin/session', async (req, res) => {
   try {
     res.json(await buildAdminSessionResponse(req, res));
   } catch (error: unknown) {
-    if (error instanceof SessionBackendUnavailableError) {
+    const diag = formatSafeDbError(error);
+    console.error(`[/api/admin/session] [${diag.code}] ${diag.reason}`);
+    if (
+      error instanceof SessionBackendUnavailableError ||
+      error instanceof DatabaseUnavailableError ||
+      diag.isConnectivityError
+    ) {
       res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
       return;
     }
-    const message = error instanceof Error ? error.message : 'Failed to verify admin session';
-    res.status(503).json({ error: message });
+    const rawMsg = error instanceof Error ? error.message.trim() : '';
+    res.status(503).json({ error: rawMsg || 'Database temporarily unavailable. Please try again.' });
   }
 });
 
@@ -1496,6 +1528,7 @@ app.post('/api/admin/claim', authLimiter, async (req, res) => {
       return;
     }
 
+    await ensureDbReady();
     const adminUser = await ensureAdminAccountBootstrapped(hashPassword);
     const settings = await getOrCreateWebsiteSettings();
     if (
@@ -1564,8 +1597,7 @@ app.post('/api/admin/claim', authLimiter, async (req, res) => {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to claim admin access';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Failed to claim admin access', '/api/admin/claim');
   }
 });
 
@@ -1578,6 +1610,7 @@ app.post('/api/admin/login', authLimiter, async (req, res) => {
       return;
     }
 
+    await ensureDbReady();
     const adminUser = await ensureAdminAccountBootstrapped(hashPassword);
     const settings = await getOrCreateWebsiteSettings();
     const expectedAdminEmail = (
@@ -1593,7 +1626,7 @@ app.post('/api/admin/login', authLimiter, async (req, res) => {
       return;
     }
 
-    const dbAdmin = await getAdminUserByEmail(expectedAdminEmail);
+    const dbAdmin = (await getAdminUserByEmail(expectedAdminEmail)) || adminUser;
     if (!dbAdmin || dbAdmin.role !== 'admin') {
       res.status(403).json({ error: 'Administrator account privileges are required.' });
       return;
@@ -1646,8 +1679,7 @@ app.post('/api/admin/login', authLimiter, async (req, res) => {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Admin login failed';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(res, error, 'Admin login failed', '/api/admin/login');
   }
 });
 
@@ -1875,8 +1907,12 @@ app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
     const stats = await getAdminDashboardStats();
     res.json(stats);
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to load dashboard metrics';
-    res.status(500).json({ error: message });
+    respondWithSafeRouteError(
+      res,
+      error,
+      'Failed to load dashboard metrics',
+      '/api/admin/dashboard'
+    );
   }
 });
 
@@ -2914,6 +2950,11 @@ async function startServer() {
     }
   }
 
+  const dbMeta = getSafeDbConnectionMeta();
+  console.log(
+    `[DB Config] mode=${dbMeta.mode} host=${dbMeta.host} port=${dbMeta.port} database=${dbMeta.database} ssl=${dbMeta.sslEnabled}`
+  );
+
   if (process.env.NODE_ENV === 'production' && !(process.env.AUTH_SESSION_SECRET || '').trim()) {
     console.warn(
       'AUTH_SESSION_SECRET is not set; ephemeral fallback secret active for HMAC tokens (PostgreSQL sessions remain active).'
@@ -2921,9 +2962,9 @@ async function startServer() {
   }
 
   await ensureDbReady().catch((err) => {
+    const diag = formatSafeDbError(err);
     console.warn(
-      'Database bootstrap deferred until database is ready:',
-      err instanceof Error ? err.message : err
+      `Database bootstrap deferred until database is ready [${diag.code}]: ${diag.reason}`
     );
   });
 

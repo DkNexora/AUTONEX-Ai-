@@ -1,4 +1,4 @@
-import { pool } from './index.ts';
+import { formatSafeDbError, pool } from './index.ts';
 
 let schemaBootstrapped = false;
 
@@ -24,16 +24,17 @@ const REQUIRED_TABLES = [
 export async function ensureSchemaInitialized(): Promise<void> {
   if (schemaBootstrapped) return;
 
-  const existingRes = await pool.query<{ table_name: string }>(
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
-  );
-  const existing = new Set(existingRes.rows.map((r) => r.table_name));
-  if (REQUIRED_TABLES.every((t) => existing.has(t))) {
-    schemaBootstrapped = true;
-    return;
-  }
+  try {
+    const existingRes = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    );
+    const existing = new Set(existingRes.rows.map((r) => r.table_name));
+    if (REQUIRED_TABLES.every((t) => existing.has(t))) {
+      schemaBootstrapped = true;
+      return;
+    }
 
-  await pool.query(`
+    await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
       uid TEXT NOT NULL UNIQUE,
@@ -240,5 +241,13 @@ export async function ensureSchemaInitialized(): Promise<void> {
     );
   `);
 
-  schemaBootstrapped = true;
+    schemaBootstrapped = true;
+  } catch (error: unknown) {
+    const diag = formatSafeDbError(error);
+    console.error(`[DB Bootstrap] [${diag.code}] ${diag.reason}`);
+    if (diag.isConnectivityError) {
+      throw new Error('Database temporarily unavailable. Please try again.', { cause: error });
+    }
+    throw new Error(diag.reason || 'Failed to initialize database schema.', { cause: error });
+  }
 }
