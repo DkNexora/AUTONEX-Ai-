@@ -1,10 +1,11 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const ENV = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+const API_BASE = (ENV.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
 /**
  * Returns the deployment base path prefix without a trailing slash (e.g. '' or '/my-repo').
  */
 export function getAppBasePath(): string {
-  const viteBase = (import.meta.env.BASE_URL || '/').trim();
+  const viteBase = (ENV.BASE_URL || '/').trim();
 
   if (viteBase && viteBase !== '/' && viteBase !== './' && viteBase !== '.') {
     const clean = `/${viteBase.replace(/^\/+|\/+$/g, '')}`;

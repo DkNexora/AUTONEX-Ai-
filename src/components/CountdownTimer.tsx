@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 
 interface CountdownTimerProps {
@@ -15,15 +15,23 @@ export function CountdownTimer({
   onExpire,
 }: CountdownTimerProps) {
   const [remainingMs, setRemainingMs] = useState<number>(() => {
-    return Math.max(0, new Date(endsAt).getTime() - Date.now());
+    const ms = new Date(endsAt).getTime();
+    return Number.isFinite(ms) ? Math.max(0, ms - Date.now()) : 0;
   });
+  const expiredNotifiedRef = useRef(false);
 
   useEffect(() => {
+    expiredNotifiedRef.current = false;
     const target = new Date(endsAt).getTime();
+    if (!Number.isFinite(target)) {
+      setRemainingMs(0);
+      return;
+    }
     const update = () => {
       const diff = Math.max(0, target - Date.now());
       setRemainingMs(diff);
-      if (diff === 0 && onExpire) {
+      if (diff === 0 && onExpire && !expiredNotifiedRef.current) {
+        expiredNotifiedRef.current = true;
         onExpire();
       }
     };

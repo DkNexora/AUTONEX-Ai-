@@ -180,12 +180,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setError(null);
       const res = await fetch(resolveApiUrl('/api/storefront'));
+      const contentType = res.headers.get('content-type') || '';
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
+        const body = contentType.includes('application/json')
+          ? await res.json().catch(() => ({}))
+          : {};
         throw new Error(body.error || 'Unable to load storefront catalog.');
       }
+      if (!contentType.includes('application/json')) {
+        throw new Error('Backend catalog API is unreachable from this static host.');
+      }
       const data = await res.json();
-      if (data.settings) setSettings(data.settings);
+      if (data.settings) {
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...data.settings,
+          whatsappNumber: data.settings.whatsappNumber || DEFAULT_SETTINGS.whatsappNumber,
+          siteName: data.settings.siteName || DEFAULT_SETTINGS.siteName,
+        });
+      }
       setCategories(Array.isArray(data.categories) ? data.categories : []);
       setBanners(Array.isArray(data.banners) ? data.banners : []);
       setMonthlyOffers(Array.isArray(data.monthlyOffers) ? data.monthlyOffers : []);

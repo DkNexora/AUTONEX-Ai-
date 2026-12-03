@@ -99,9 +99,9 @@ export function CatalogPage({ initialCategory = 'all' }: CatalogPageProps) {
       }
       if (!q) return true;
       return (
-        p.title.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.features.some((f) => f.toLowerCase().includes(q))
+        (p.title || '').toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q) ||
+        (Array.isArray(p.features) && p.features.some((f) => f.toLowerCase().includes(q)))
       );
     });
 
