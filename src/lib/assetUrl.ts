@@ -84,3 +84,19 @@ export function resolveApiUrl(url: string): string {
   if (!API_BASE || !url.startsWith('/')) return url;
   return `${API_BASE}${url}`;
 }
+
+/**
+ * Safely parses JSON from an HTTP response without crashing on HTML 404/SPA pages.
+ */
+export async function readJsonSafe<T = Record<string, unknown>>(res: Response): Promise<T> {
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    return {
+      error:
+        res.status === 404 || res.status === 405
+          ? 'Backend server is unavailable on this static host. Configure VITE_API_BASE_URL or contact us via WhatsApp.'
+          : 'Unexpected non-JSON response from server.',
+    } as T;
+  }
+  return (await res.json().catch(() => ({}))) as T;
+}

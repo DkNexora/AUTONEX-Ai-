@@ -14,7 +14,7 @@ import {
   getOrderDualPrices,
   getProductDualPrices,
 } from '../lib/currency.ts';
-import { resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
 import type { Order, Product } from '../types.ts';
 
 export function OrderPage({ initialSlug }: { initialSlug?: string }) {
@@ -123,20 +123,31 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
           productId: selectedProduct.id,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{
+        order?: Order;
+        whatsappUrl?: string;
+        whatsappMessage?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.order) {
         throw new Error(data.error || 'Could not place order.');
       }
 
-      setOrderResult(data);
+      setOrderResult({
+        order: data.order,
+        whatsappUrl: data.whatsappUrl || '',
+        whatsappMessage: data.whatsappMessage || '',
+      });
       notify(`Order ${data.order.orderNumber} recorded! Review & send on WhatsApp.`, 'success');
 
       // User-gesture-initiated navigation to pre-filled WhatsApp confirmation link (user sends manually)
-      const anchor = document.createElement('a');
-      anchor.href = data.whatsappUrl;
-      anchor.target = '_blank';
-      anchor.rel = 'noopener noreferrer';
-      anchor.click();
+      if (data.whatsappUrl) {
+        const anchor = document.createElement('a');
+        anchor.href = data.whatsappUrl;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.click();
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to place order.';
       setFormError(msg);

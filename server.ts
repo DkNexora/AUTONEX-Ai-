@@ -108,6 +108,47 @@ const orderLimiter = rateLimit({
   message: { error: 'Too many order submissions. Please wait a few minutes before trying again.' },
 });
 
+const ALLOWED_CORS_ORIGINS = new Set<string>([
+  'https://dknexora.github.io',
+  'https://autonexai.in',
+  'https://www.autonexai.in',
+  'https://autonexai.com',
+  'https://www.autonexai.com',
+]);
+if (process.env.APP_URL) {
+  try {
+    ALLOWED_CORS_ORIGINS.add(new URL(process.env.APP_URL).origin);
+  } catch {
+    // Ignore invalid APP_URL
+  }
+}
+if (process.env.CORS_ORIGINS) {
+  for (const origin of process.env.CORS_ORIGINS.split(',')) {
+    const trimmed = origin.trim();
+    if (trimmed) ALLOWED_CORS_ORIGINS.add(trimmed);
+  }
+}
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (
+    origin &&
+    (ALLOWED_CORS_ORIGINS.has(origin) ||
+      (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)))
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use('/api', apiLimiter);
 
 const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif', '.svg']);

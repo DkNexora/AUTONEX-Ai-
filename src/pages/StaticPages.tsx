@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Mail, MapPin, MessageCircle, Phone, Send } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { useApp } from '../context/AppContext.tsx';
-import { resolveApiUrl } from '../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
 
 export function ContactPage() {
   const { settings, notify } = useApp();
@@ -31,7 +31,7 @@ export function ContactPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to send message.');
       notify('Message sent successfully! We will contact you shortly.', 'success');
       setForm({ name: '', email: '', mobile: '', subject: '', message: '' });

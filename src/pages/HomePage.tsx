@@ -17,7 +17,7 @@ import { ProductCard } from '../components/ProductCard.tsx';
 import { CountdownTimer } from '../components/CountdownTimer.tsx';
 import { MediaVideoPlayer } from '../components/MediaVideoPlayer.tsx';
 import { CustomOrderSection } from '../components/CustomOrderSection.tsx';
-import { resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
 
 const CATEGORIES = [
   {
@@ -179,7 +179,7 @@ export function HomePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(contactForm),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not submit inquiry.');
       notify('Your message has been received. Our team will respond shortly.', 'success');
       setContactForm({

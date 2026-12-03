@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import { resolveApiUrl } from '../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
 import type {
   Banner,
   CategoryRecord,
@@ -339,8 +339,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       credentials: 'same-origin',
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await readJsonSafe<{ user?: UserProfile; error?: string }>(res);
+    if (!res.ok || !data.user) {
       throw new Error(data.error || 'Google Sign-In failed.');
     }
     setUser(data.user);
@@ -359,8 +359,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         credentials: 'same-origin',
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
+      if (!res.ok || !data.user || !data.token) {
         throw new Error(data.error || 'Login failed.');
       }
       setCustomerToken(data.token);
@@ -393,8 +393,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         credentials: 'same-origin',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
+      if (!res.ok || !data.user || !data.token) {
         throw new Error(data.error || 'Registration failed.');
       }
       setCustomerToken(data.token);
@@ -514,8 +514,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         credentials: 'same-origin',
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; user?: { mustChangePassword?: boolean }; error?: string }>(res);
+      if (!res.ok || !data.token) {
         throw new Error(data.error || 'Admin login failed.');
       }
       setAdminToken(data.token);
@@ -537,8 +537,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         credentials: 'same-origin',
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; error?: string }>(res);
+      if (!res.ok || !data.token) {
         throw new Error(data.error || 'Failed to claim admin password.');
       }
       setAdminToken(data.token);

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, MessageCircle, Plus, X } from 'lucide-react';
-import { resolveApiUrl } from '../lib/assetUrl.ts';
+import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
 
 type CustomCategory =
   | 'n8n Workflow'
@@ -188,14 +188,20 @@ export function CustomOrderSection() {
           whatsappNumber: current.whatsappNumber.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{
+        order?: { orderNumber: string; category: string };
+        whatsappUrl?: string;
+        whatsappMessage?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.order) {
         throw new Error(data.error || 'Failed to place order.');
       }
+      const savedOrder = data.order;
 
       const fallback = buildClientWhatsAppUrl({
-        orderNumber: data.order.orderNumber,
-        category: data.order.category,
+        orderNumber: savedOrder.orderNumber,
+        category: savedOrder.category,
         form: current,
       });
       const whatsappUrl = data.whatsappUrl || fallback.whatsappUrl;
@@ -204,8 +210,8 @@ export function CustomOrderSection() {
       setConfirmations((prev) => ({
         ...prev,
         [category]: {
-          orderNumber: data.order.orderNumber,
-          category: data.order.category,
+          orderNumber: savedOrder.orderNumber,
+          category: savedOrder.category,
           whatsappUrl,
           whatsappMessage,
         },
