@@ -1,4 +1,11 @@
+import {
+  deleteObject,
+  getDownloadURL,
+  ref,
+  uploadBytesResumable,
+} from 'firebase/storage';
 import { resolveApiUrl } from './assetUrl.ts';
+import { auth, firebaseStorage } from './firebase.ts';
 
 export interface MediaUploadResult {
   url: string;
@@ -6,6 +13,7 @@ export interface MediaUploadResult {
   originalName: string;
   mimetype: string;
   size: number;
+  storageProvider?: 'firebase' | 'server';
 }
 
 export interface InspectedVideo {
@@ -192,7 +200,70 @@ export function checkRecommendedDimensions(
   return `${label}: uploaded file is ${actualWidth} × ${actualHeight} px; recommended size is ${targetWidth} × ${targetHeight} px.`;
 }
 
-export function uploadMediaWithProgress(params: {
+function uploadToFirebaseStorage(params: {
+  file: File;
+  kind: 'video' | 'image';
+  onProgress?: (percent: number) => void;
+}): Promise<MediaUploadResult> {
+  return new Promise((resolve, reject) => {
+    if (!firebaseStorage) {
+      reject(new Error('Firebase Storage is not configured.'));
+      return;
+    }
+    const cleanBase = params.file.name
+      .toLowerCase()
+      .replace(/[^a-z0-9.\-_]+/g, '-')
+      .slice(-80);
+    const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${cleanBase || 'media'}`;
+    const folder = params.kind === 'video' ? 'products/videos' : 'products/images';
+    const storageRef = ref(firebaseStorage, `${folder}/${filename}`);
+    const uploadTask = uploadBytesResumable(storageRef, params.file, {
+      contentType: params.file.type || (params.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+    });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        if (snapshot.totalBytes > 0 && params.onProgress) {
+          const pct = Math.min(99, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+          params.onProgress(pct);
+        }
+      },
+      (error) => {
+        reject(error);
+      },
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          if (params.onProgress) params.onProgress(100);
+          resolve({
+            url: downloadUrl,
+            filename,
+            originalName: params.file.name || filename,
+            mimetype: params.file.type || (params.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+            size: params.file.size,
+            storageProvider: 'firebase',
+          });
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
+  });
+}
+
+export async function deleteFirebaseStorageMediaByUrl(url: string): Promise<void> {
+  if (!firebaseStorage || !url) return;
+  if (!url.includes('firebasestorage.googleapis.com')) return;
+  try {
+    const fileRef = ref(firebaseStorage, url);
+    await deleteObject(fileRef);
+  } catch {
+    // Ignore already-deleted or permission-restricted objects during cleanup
+  }
+}
+
+function uploadViaBackendEndpoint(params: {
   file: File;
   kind: 'video' | 'image';
   token?: string | null;
@@ -219,7 +290,7 @@ export function uploadMediaWithProgress(params: {
         const payload = JSON.parse(xhr.responseText || '{}');
         if (xhr.status >= 200 && xhr.status < 300 && payload.url) {
           if (params.onProgress) params.onProgress(100);
-          resolve(payload as MediaUploadResult);
+          resolve({ ...(payload as MediaUploadResult), storageProvider: 'server' });
         } else {
           reject(new Error(payload.error || `Upload failed (HTTP ${xhr.status}).`));
         }
@@ -240,4 +311,23 @@ export function uploadMediaWithProgress(params: {
     formData.append('file', params.file);
     xhr.send(formData);
   });
+}
+
+export async function uploadMediaWithProgress(params: {
+  file: File;
+  kind: 'video' | 'image';
+  token?: string | null;
+  onProgress?: (percent: number) => void;
+}): Promise<MediaUploadResult> {
+  if (firebaseStorage && auth?.currentUser) {
+    try {
+      return await uploadToFirebaseStorage(params);
+    } catch (firebaseErr) {
+      if (params.token) {
+        return await uploadViaBackendEndpoint(params);
+      }
+      throw firebaseErr;
+    }
+  }
+  return await uploadViaBackendEndpoint(params);
 }

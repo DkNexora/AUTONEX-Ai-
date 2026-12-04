@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Authorized AUTONEX AI administrator identity verified via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Display name of the administrator.",
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Trusted administrator role marker."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the admin record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the admin record was last updated."
+        }
+      },
+      "required": ["uid", "email", "fullName", "role", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Digital product category in the AUTONEX AI catalog.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "displayOrder": {
+          "type": "integer"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["slug", "name", "description", "imageUrl", "displayOrder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Digital product listing (n8n workflows, websites, apps, presentations) synced with Cloud Firestore and Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "numericId": {
+          "type": "integer",
+          "description": "Stable numeric identifier mapped to storefront and order routes."
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["USD", "INR"]
+        },
+        "originalPrice": {
+          "type": "number"
+        },
+        "discountedPrice": {
+          "type": "number"
+        },
+        "originalPriceUsd": {
+          "type": "number"
+        },
+        "discountedPriceUsd": {
+          "type": "number"
+        },
+        "discountPercentage": {
+          "type": "integer"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "demoVideoUrl": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "demoVideoPosterUrl": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "demoVideoFileName": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "demoVideoSize": {
+          "type": "integer"
+        },
+        "demoPreviewUrl": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "features": {
+          "type": "array",
+          "description": "Bounded feature highlights (max 30 items)."
+        },
+        "slideCount": {
+          "type": "integer",
+          "description": "Optional slide count for presentation products."
+        },
+        "deliveryTime": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "isFeatured": {
+          "type": "boolean"
+        },
+        "isNewArrival": {
+          "type": "boolean"
+        },
+        "isBestSeller": {
+          "type": "boolean"
+        },
+        "offerStartDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "offerEndDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "offerStartTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "offerEndTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "numericId",
+        "slug",
+        "title",
+        "category",
+        "description",
+        "baseCurrency",
+        "originalPrice",
+        "discountedPrice",
+        "originalPriceUsd",
+        "discountedPriceUsd",
+        "discountPercentage",
+        "imageUrl",
+        "demoVideoUrl",
+        "demoVideoPosterUrl",
+        "demoVideoFileName",
+        "demoVideoSize",
+        "demoPreviewUrl",
+        "features",
+        "deliveryTime",
+        "isActive",
+        "isFeatured",
+        "isNewArrival",
+        "isBestSeller",
+        "offerStartDate",
+        "offerEndDate",
+        "offerStartTime",
+        "offerEndTime",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Verified administrator accounts used to authorize catalog and media mutations."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Catalog categories displayed in storefront navigation and filters."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "AUTONEX AI digital products synced between Cloud Firestore, Firebase Storage, and Admin Console."
+    }
+  }
+}

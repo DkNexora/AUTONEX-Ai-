@@ -1,0 +1,214 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'deepakdas2357937738@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedBootstrappedAdmin()
+        || (
+          isSignedIn()
+          && request.auth.token.email_verified == true
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // Validation Blueprint: AdminAccount
+    function isValidAdminAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.fullName is string && data.fullName.size() <= 150
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Category
+    function isValidCategory(data) {
+      return data.keys().hasAll([
+        'slug', 'name', 'description', 'imageUrl', 'displayOrder', 'isActive', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'slug', 'name', 'description', 'imageUrl', 'displayOrder', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.slug) && data.slug.size() <= 80
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.imageUrl is string && data.imageUrl.size() <= 1500
+        && data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 10000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Product
+    function isValidFeaturesList(features) {
+      return features is list
+        && features.size() <= 30
+        && (features.size() == 0 || (features[0] is string && features[0].size() <= 300));
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+        'numericId', 'slug', 'title', 'category', 'description', 'baseCurrency',
+        'originalPrice', 'discountedPrice', 'originalPriceUsd', 'discountedPriceUsd',
+        'discountPercentage', 'imageUrl', 'demoVideoUrl', 'demoVideoPosterUrl',
+        'demoVideoFileName', 'demoVideoSize', 'demoPreviewUrl', 'features',
+        'deliveryTime', 'isActive', 'isFeatured', 'isNewArrival', 'isBestSeller',
+        'offerStartDate', 'offerEndDate', 'offerStartTime', 'offerEndTime',
+        'updatedByUid', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'numericId', 'slug', 'title', 'category', 'description', 'baseCurrency',
+          'originalPrice', 'discountedPrice', 'originalPriceUsd', 'discountedPriceUsd',
+          'discountPercentage', 'imageUrl', 'demoVideoUrl', 'demoVideoPosterUrl',
+          'demoVideoFileName', 'demoVideoSize', 'demoPreviewUrl', 'features',
+          'slideCount', 'deliveryTime', 'isActive', 'isFeatured', 'isNewArrival',
+          'isBestSeller', 'offerStartDate', 'offerEndDate', 'offerStartTime',
+          'offerEndTime', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.numericId is int && data.numericId >= 1
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 140
+        && data.slug.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 10000
+        && (data.baseCurrency == 'USD' || data.baseCurrency == 'INR')
+        && data.originalPrice is number && data.originalPrice >= 0
+        && data.discountedPrice is number && data.discountedPrice >= 0
+        && data.originalPriceUsd is number && data.originalPriceUsd >= 0
+        && data.discountedPriceUsd is number && data.discountedPriceUsd >= 0
+        && data.discountPercentage is int && data.discountPercentage >= 0 && data.discountPercentage <= 100
+        && data.imageUrl is string && data.imageUrl.size() <= 1500
+        && data.demoVideoUrl is string && data.demoVideoUrl.size() <= 1500
+        && data.demoVideoPosterUrl is string && data.demoVideoPosterUrl.size() <= 1500
+        && data.demoVideoFileName is string && data.demoVideoFileName.size() <= 260
+        && data.demoVideoSize is int && data.demoVideoSize >= 0
+        && data.demoPreviewUrl is string && data.demoPreviewUrl.size() <= 1500
+        && isValidFeaturesList(data.features)
+        && (!('slideCount' in data) || data.slideCount == null || (data.slideCount is int && data.slideCount >= 0 && data.slideCount <= 5000))
+        && data.deliveryTime is string && data.deliveryTime.size() <= 120
+        && data.isActive is bool
+        && data.isFeatured is bool
+        && data.isNewArrival is bool
+        && data.isBestSeller is bool
+        && data.offerStartDate is string && data.offerStartDate.size() <= 40
+        && data.offerEndDate is string && data.offerEndDate.size() <= 40
+        && data.offerStartTime is string && data.offerStartTime.size() <= 20
+        && data.offerEndTime is string && data.offerEndTime.size() <= 20
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection Probe Doc (read-only single doc, zero writes)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Admin Identity Collection
+    match /admins/{uid} {
+      allow get: if isSignedIn()
+        && request.auth.token.email_verified == true
+        && (request.auth.uid == uid || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isVerifiedBootstrappedAdmin()
+        && isValidAdminAccount(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isAdmin()
+        && isValidAdminAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Categories Collection
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isVerifiedBootstrappedAdmin();
+      allow create: if isSignedIn()
+        && isValidId(categoryId)
+        && isAdmin()
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(categoryId)
+        && isAdmin()
+        && isValidCategory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'name', 'description', 'imageUrl', 'displayOrder', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(categoryId) && isAdmin();
+    }
+
+    // Products Collection
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isVerifiedBootstrappedAdmin();
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isAdmin()
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isAdmin()
+        && isValidProduct(incoming())
+        && incoming().numericId == existing().numericId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'title', 'category', 'description', 'baseCurrency',
+          'originalPrice', 'discountedPrice', 'originalPriceUsd', 'discountedPriceUsd',
+          'discountPercentage', 'imageUrl', 'demoVideoUrl', 'demoVideoPosterUrl',
+          'demoVideoFileName', 'demoVideoSize', 'demoPreviewUrl', 'features',
+          'slideCount', 'deliveryTime', 'isActive', 'isFeatured', 'isNewArrival',
+          'isBestSeller', 'offerStartDate', 'offerEndDate', 'offerStartTime',
+          'offerEndTime', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
+    }
+  }
+}

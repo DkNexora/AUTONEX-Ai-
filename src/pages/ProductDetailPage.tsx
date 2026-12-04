@@ -15,6 +15,7 @@ import { MediaVideoPlayer } from '../components/MediaVideoPlayer.tsx';
 import { buildQuickWhatsAppUrl } from '../components/ProductCard.tsx';
 import { formatInr, formatUsd, getProductDualPrices } from '../lib/currency.ts';
 import { resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { fetchProductBySlugFromFirestore } from '../lib/firestore-products.ts';
 import type { Product } from '../types.ts';
 
 export function ProductDetailPage({ slug }: { slug: string }) {
@@ -40,27 +41,41 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     }
     let active = true;
     setLoading(true);
-    fetch(resolveApiUrl(`/api/products/${encodeURIComponent(slug)}`))
-      .then(async (res) => {
-        if (!res.ok) throw new Error('Product not found');
-        return res.json();
-      })
-      .then((data) => {
-        if (active) {
-          setProduct(data);
-          setError(null);
+    (async () => {
+      try {
+        const res = await fetch(resolveApiUrl(`/api/products/${encodeURIComponent(slug)}`));
+        if (res.ok) {
+          const data = await res.json();
+          if (active) {
+            setProduct(data);
+            setError(null);
+          }
+          return;
         }
-      })
-      .catch((err: unknown) => {
+      } catch {
+        // Fall through to Cloud Firestore lookup
+      }
+
+      try {
+        const fsProduct = await fetchProductBySlugFromFirestore(slug, settings.usdToInrRate);
+        if (active) {
+          if (fsProduct) {
+            setProduct(fsProduct);
+            setError(null);
+          } else {
+            setError('Product not found');
+          }
+        }
+      } catch (err: unknown) {
         if (active) setError(err instanceof Error ? err.message : 'Unable to load product');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      }
+    })().finally(() => {
+      if (active) setLoading(false);
+    });
     return () => {
       active = false;
     };
-  }, [slug, products]);
+  }, [slug, products, settings.usdToInrRate]);
 
   if (loading) {
     return (

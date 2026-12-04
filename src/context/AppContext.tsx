@@ -6,8 +6,14 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onIdTokenChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  ensureAdminFirestoreProfile,
+  fetchActiveProductsFromFirestore,
+  subscribeActiveProductsFromFirestore,
+} from '../lib/firestore-products.ts';
 import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
 import type {
   Banner,
@@ -113,6 +119,65 @@ const DEFAULT_SETTINGS: WebsiteSettings = {
   exchangeRateUpdatedAt: null,
 };
 
+const DEFAULT_CATEGORIES: CategoryRecord[] = [
+  {
+    id: 1,
+    slug: 'n8n_workflows',
+    name: 'n8n Automation Workflows',
+    description: 'Production-ready n8n automation workflows for marketing, CRM, support, and operations.',
+    imageUrl: '/src/assets/images/cat_n8n_workflows_1796212536522.jpg',
+    displayOrder: 1,
+    isActive: true,
+  },
+  {
+    id: 2,
+    slug: 'website_development',
+    name: 'Website Development',
+    description: 'Modern conversion-focused business websites, SaaS landing pages, and e-commerce builds.',
+    imageUrl: '/src/assets/images/cat_websites_1796212536560.jpg',
+    displayOrder: 2,
+    isActive: true,
+  },
+  {
+    id: 3,
+    slug: 'applications',
+    name: 'Android & Web Applications',
+    description: 'Full-stack web dashboards, portals, and mobile-ready business applications.',
+    imageUrl: '/src/assets/images/cat_applications_1796212537239.jpg',
+    displayOrder: 3,
+    isActive: true,
+  },
+  {
+    id: 4,
+    slug: 'presentations',
+    name: 'Professional Presentations (PPT)',
+    description: 'Investor pitch decks, executive strategy decks, and editable high-impact presentation suites.',
+    imageUrl: '/src/assets/images/cat_presentations_1796212536619.jpg',
+    displayOrder: 4,
+    isActive: true,
+  },
+];
+
+function buildFirebaseFallbackUserProfile(fbUser: FirebaseUser): UserProfile {
+  const email = (fbUser.email || '').trim();
+  const isVerifiedAdmin =
+    Boolean(fbUser.emailVerified) && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+  return {
+    id: 0,
+    uid: fbUser.uid,
+    email,
+    fullName: fbUser.displayName || (isVerifiedAdmin ? 'AUTONEX AI Admin' : 'AUTONEX AI User'),
+    mobileNumber: '',
+    whatsappNumber: '',
+    fullAddress: '',
+    city: '',
+    state: '',
+    pinCode: '',
+    role: isVerifiedAdmin ? 'admin' : 'customer',
+    isBlocked: false,
+  };
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -122,7 +187,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [banners, setBanners] = useState<Banner[]>([]);
   const [monthlyOffers, setMonthlyOffers] = useState<MonthlyOffer[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [backendProducts, setBackendProducts] = useState<Product[]>([]);
+  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
+
+  const products = useMemo(() => {
+    if (firestoreProducts.length === 0) return backendProducts;
+    if (backendProducts.length === 0) return firestoreProducts;
+    const bySlug = new Map<string, Product>();
+    for (const p of backendProducts) {
+      bySlug.set(p.slug, p);
+    }
+    for (const p of firestoreProducts) {
+      bySlug.set(p.slug, p);
+    }
+    return Array.from(bySlug.values());
+  }, [backendProducts, firestoreProducts]);
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [customerToken, setCustomerToken] = useState<string | null>(null);
@@ -207,9 +286,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setCategories(Array.isArray(data.categories) ? data.categories : []);
       setBanners(Array.isArray(data.banners) ? data.banners : []);
       setMonthlyOffers(Array.isArray(data.monthlyOffers) ? data.monthlyOffers : []);
-      setProducts(Array.isArray(data.products) ? data.products : []);
+      setBackendProducts(Array.isArray(data.products) ? data.products : []);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to connect to store server.');
+      try {
+        const fsItems = await fetchActiveProductsFromFirestore(DEFAULT_SETTINGS.usdToInrRate);
+        setFirestoreProducts(fsItems);
+        setCategories((prev) => (prev.length > 0 ? prev : DEFAULT_CATEGORIES));
+        setError(null);
+      } catch {
+        setError(err instanceof Error ? err.message : 'Unable to connect to store server.');
+      }
     } finally {
       setLoading(false);
     }
@@ -218,6 +304,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshStorefront();
   }, [refreshStorefront]);
+
+  // Live subscription to active Cloud Firestore products
+  useEffect(() => {
+    const unsub = subscribeActiveProductsFromFirestore(
+      (fsItems) => {
+        setFirestoreProducts(fsItems);
+        setCategories((prev) => (prev.length > 0 ? prev : DEFAULT_CATEGORIES));
+        setLoading(false);
+      },
+      undefined,
+      settings.usdToInrRate > 0 ? settings.usdToInrRate : DEFAULT_SETTINGS.usdToInrRate
+    );
+    return () => unsub();
+  }, [settings.usdToInrRate]);
 
   // Apply dynamic theme colors from websiteSettings
   useEffect(() => {
@@ -250,7 +350,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .finally(() => setCustomerAuthReady(true));
   }, []);
 
-  // Synchronize Firebase Auth session in memory & bind persisted PostgreSQL cookie session
+  // Synchronize Firebase Auth session in memory & bind persisted PostgreSQL / Firestore profile
   useEffect(() => {
     if (!auth) return;
     const unsub = onIdTokenChanged(auth, async (fbUser) => {
@@ -261,6 +361,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const token = await fbUser.getIdToken();
         setFirebaseToken(token);
+
+        const email = (fbUser.email || '').toLowerCase().trim();
+        if (fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL) {
+          ensureAdminFirestoreProfile().catch(() => false);
+        }
+
         const res = await fetch(resolveApiUrl('/api/auth/firebase-sync'), {
           method: 'POST',
           headers: {
@@ -286,15 +392,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               setCustomerCookieAuthenticated(true);
             }
           }
+        } else if (res.status >= 500 && fbUser.emailVerified) {
+          const fallbackUser = buildFirebaseFallbackUserProfile(fbUser);
+          setUser((prev) => prev || fallbackUser);
+          if (fallbackUser.role === 'admin') {
+            setAdminSessionError(null);
+          }
         }
       } catch {
-        // Ignore silent background token refresh errors
+        if (fbUser.emailVerified) {
+          const fallbackUser = buildFirebaseFallbackUserProfile(fbUser);
+          setUser((prev) => prev || fallbackUser);
+          if (fallbackUser.role === 'admin') {
+            setAdminSessionError(null);
+          }
+        }
       }
     });
     return () => unsub();
   }, []);
 
   const refreshAdminSession = useCallback(async () => {
+    const currentFb = auth?.currentUser;
+    const hasVerifiedFirebaseAdmin = Boolean(
+      currentFb?.emailVerified &&
+        (currentFb.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL
+    );
     try {
       const headers = new Headers();
       if (adminToken) {
@@ -311,6 +434,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         error?: string;
       }>(res);
       if (!res.ok) {
+        if (hasVerifiedFirebaseAdmin && currentFb) {
+          setUser((prev) => prev || buildFirebaseFallbackUserProfile(currentFb));
+          setAdminSessionError(null);
+          return;
+        }
         const errMsg = typeof data?.error === 'string' ? data.error.trim() : '';
         setAdminSessionError(errMsg || 'Database temporarily unavailable. Please try again.');
         return;
@@ -320,7 +448,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAdminMustChangePassword(Boolean(data?.mustChangePassword));
       setAdminNeedsFirstRunClaim(Boolean(data?.needsFirstRunClaim));
     } catch {
-      setAdminSessionError('Network error while checking administrator session.');
+      if (hasVerifiedFirebaseAdmin && currentFb) {
+        setUser((prev) => prev || buildFirebaseFallbackUserProfile(currentFb));
+        setAdminSessionError(null);
+      } else {
+        setAdminSessionError('Network error while checking administrator session.');
+      }
     } finally {
       setAdminAuthReady(true);
     }
@@ -374,30 +507,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const cred = await signInWithPopup(auth, googleAuthProvider);
     const idToken = await cred.user.getIdToken();
     setFirebaseToken(idToken);
-    const res = await fetch(resolveApiUrl('/api/auth/firebase-sync'), {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      credentials: 'include',
-    });
-    const data = await readJsonSafe<{ user?: UserProfile; token?: string; error?: string }>(res);
-    if (!res.ok || !data.user) {
-      throw new Error(data.error || 'Google Sign-In failed.');
+
+    const fbEmail = (cred.user.email || '').toLowerCase().trim();
+    if (cred.user.emailVerified && fbEmail === BOOTSTRAPPED_ADMIN_EMAIL) {
+      await ensureAdminFirestoreProfile().catch(() => false);
     }
-    setUser(data.user);
-    if (data.user.role === 'admin') {
-      if (data.token) setAdminToken(data.token);
-      setAdminCookieAuthenticated(true);
-      setAdminMustChangePassword(Boolean(data.user.mustChangePassword));
+
+    try {
+      const res = await fetch(resolveApiUrl('/api/auth/firebase-sync'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+      });
+      const data = await readJsonSafe<{ user?: UserProfile; token?: string; error?: string }>(res);
+      if (res.ok && data.user) {
+        setUser(data.user);
+        if (data.user.role === 'admin') {
+          if (data.token) setAdminToken(data.token);
+          setAdminCookieAuthenticated(true);
+          setAdminMustChangePassword(Boolean(data.user.mustChangePassword));
+          setAdminSessionError(null);
+        } else {
+          if (data.token) setCustomerToken(data.token);
+          setCustomerCookieAuthenticated(true);
+        }
+        notify(`Signed in as ${data.user.fullName || data.user.email}`, 'success');
+        return data.user as UserProfile;
+      }
+
+      if (res.status === 401 || res.status === 403 || !cred.user.emailVerified) {
+        throw new Error(data.error || 'Google Sign-In failed.');
+      }
+    } catch (syncErr) {
+      if (!cred.user.emailVerified) {
+        throw syncErr instanceof Error ? syncErr : new Error('Google Sign-In failed.');
+      }
+    }
+
+    const fallbackUser = buildFirebaseFallbackUserProfile(cred.user);
+    setUser(fallbackUser);
+    if (fallbackUser.role === 'admin') {
       setAdminSessionError(null);
+      notify(`Signed in as ${fallbackUser.fullName || fallbackUser.email} (Firebase Admin)`, 'success');
     } else {
-      if (data.token) setCustomerToken(data.token);
-      setCustomerCookieAuthenticated(true);
+      notify(`Signed in as ${fallbackUser.fullName || fallbackUser.email}`, 'success');
     }
-    notify(`Signed in as ${data.user.fullName || data.user.email}`, 'success');
-    return data.user as UserProfile;
+    return fallbackUser;
   }, [notify]);
 
   const loginCustomer = useCallback(
