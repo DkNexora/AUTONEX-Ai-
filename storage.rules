@@ -9,38 +9,71 @@ service firebase.storage {
 
     function isAllowedImage() {
       return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^image/(webp|avif|jpeg|png)$');
+    }
+
+    function isAllowedSiteImage() {
+      return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('^image/(webp|avif|jpeg|png|svg\\+xml)$');
     }
 
     function isAllowedVideo() {
       return request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 100 * 1024 * 1024
         && request.resource.contentType == 'video/mp4';
     }
 
-    // Public read for storefront product/banner/category/site assets; verified admin write/delete only
-    match /products/{allPaths=**} {
-      allow read: if true;
-      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
-      allow delete: if isVerifiedAdmin();
-    }
-
+    // Homepage banners (images, videos, posters)
     match /banners/{allPaths=**} {
       allow read: if true;
       allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
       allow delete: if isVerifiedAdmin();
     }
 
+    // Product 400x400 thumbnails & video posters
+    match /products/thumbnails/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && isAllowedImage();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Product MP4 demo videos
+    match /products/videos/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && isAllowedVideo();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Product gallery images
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Category images
     match /categories/{allPaths=**} {
       allow read: if true;
       allow create, update: if isVerifiedAdmin() && isAllowedImage();
       allow delete: if isVerifiedAdmin();
     }
 
+    // Promotional / monthly offer banners
+    match /promotions/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && isAllowedImage();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Global site hero media & brand logo
     match /site/{allPaths=**} {
       allow read: if true;
-      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
+      allow create, update: if isVerifiedAdmin() && (isAllowedSiteImage() || isAllowedVideo());
       allow delete: if isVerifiedAdmin();
     }
 

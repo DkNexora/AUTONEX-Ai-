@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Database,
@@ -6,12 +6,15 @@ import {
   Film,
   Image as ImageIcon,
   Plus,
+  RotateCcw,
+  Star,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { MediaVideoPlayer } from '../../components/MediaVideoPlayer.tsx';
+import { AdminMediaField, useDeferredMediaCleanup } from '../../components/admin/AdminMediaField.tsx';
 import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import {
   convertInrToUsd,
@@ -21,6 +24,7 @@ import {
   getProductDualPrices,
 } from '../../lib/currency.ts';
 import {
+  FIRESTORE_MAX_IMAGES,
   deleteProductFromFirestore,
   fetchAdminProductsFromFirestore,
   isVerifiedFirebaseAdmin,
@@ -28,21 +32,32 @@ import {
   syncCatalogProductsToFirestore,
 } from '../../lib/firestore-products.ts';
 import {
+  IMAGE_OPTIMIZATION_PRESETS,
   VIDEO_SPECS,
-  checkRecommendedDimensions,
+  createResumableMediaUpload,
   deleteFirebaseStorageMediaByUrl,
   formatFileSize,
-  inspectImageFile,
-  inspectVideoFile,
-  uploadMediaWithProgress,
+  generateProductThumbnailFile,
   validateImageFileBeforeUpload,
-  validateVideoFileBeforeUpload,
+  type ManagedMediaUpload,
+  type UploadProgressInfo,
 } from '../../lib/media-upload.ts';
 import type { Product } from '../../types.ts';
 
 type AdminProductRow = Product & {
   firestoreId?: string;
 };
+
+interface GalleryUploadItem {
+  id: string;
+  file: File;
+  previewUrl: string;
+  progress: UploadProgressInfo;
+  error?: string;
+  task: ManagedMediaUpload | null;
+}
+
+const DEFAULT_FALLBACK_PRODUCT_IMG = '/src/assets/images/cat_n8n_workflows_1796212536522.jpg';
 
 const EMPTY_FORM = {
   title: '',
@@ -53,7 +68,9 @@ const EMPTY_FORM = {
   discountedPrice: 2999,
   originalPriceUsd: 59,
   discountedPriceUsd: 35,
-  imageUrl: '/src/assets/images/cat_n8n_workflows_1796212536522.jpg',
+  imageUrl: DEFAULT_FALLBACK_PRODUCT_IMG,
+  imageUrls: [DEFAULT_FALLBACK_PRODUCT_IMG] as string[],
+  thumbnailUrl: '',
   demoVideoUrl: '',
   demoVideoPosterUrl: '',
   demoVideoFileName: '',
@@ -72,8 +89,6 @@ const EMPTY_FORM = {
   offerEndTime: '23:59',
 };
 
-type UploadTarget = 'image' | 'video' | 'poster';
-
 export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: boolean }) {
   const {
     categories,
@@ -85,6 +100,14 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const activeRate = settings.usdToInrRate > 0 ? settings.usdToInrRate : 85;
   const firebaseAdminActive = isVerifiedFirebaseAdmin();
 
+  const {
+    initPersisted,
+    trackSessionUpload,
+    handleReplacedUrl,
+    commitSavedUrls,
+    discardSessionUploads,
+  } = useDeferredMediaCleanup();
+
   const [items, setItems] = useState<AdminProductRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingFirestore, setSyncingFirestore] = useState(false);
@@ -92,30 +115,44 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(defaultOpenNew);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
-  const [progress, setProgress] = useState<Record<UploadTarget, number | null>>({
-    image: null,
-    video: null,
-    poster: null,
+  const [manualImageInput, setManualImageInput] = useState('');
+  const [galleryUploads, setGalleryUploads] = useState<GalleryUploadItem[]>([]);
+  const [thumbGenerating, setThumbGenerating] = useState(false);
+  const [fieldUploading, setFieldUploading] = useState({
+    thumbnail: false,
+    video: false,
+    poster: false,
   });
-  const [mediaWarnings, setMediaWarnings] = useState<Partial<Record<UploadTarget, string>>>({});
+  const [saving, setSaving] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  const galleryUploadsRef = useRef<GalleryUploadItem[]>([]);
+  galleryUploadsRef.current = galleryUploads;
 
   useEffect(() => {
     if (defaultOpenNew) {
       setEditingId(null);
       setEditingFirestoreId(null);
+      initPersisted([]);
       setForm({
         ...EMPTY_FORM,
         originalPrice: convertUsdToInr(EMPTY_FORM.originalPriceUsd, activeRate),
         discountedPrice: convertUsdToInr(EMPTY_FORM.discountedPriceUsd, activeRate),
       });
-      setMediaWarnings({});
       setMediaError(null);
       setShowForm(true);
     }
-  }, [defaultOpenNew, activeRate]);
+  }, [defaultOpenNew, activeRate, initPersisted]);
+
+  useEffect(() => {
+    return () => {
+      galleryUploadsRef.current.forEach((item) => {
+        item.task?.cancel();
+        URL.revokeObjectURL(item.previewUrl);
+      });
+    };
+  }, []);
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
@@ -134,132 +171,226 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   }, [loadProducts]);
 
   const anyUploading =
-    progress.image !== null || progress.video !== null || progress.poster !== null;
+    thumbGenerating ||
+    fieldUploading.thumbnail ||
+    fieldUploading.video ||
+    fieldUploading.poster ||
+    galleryUploads.some(
+      (u) => u.progress.state === 'running' || u.progress.state === 'paused'
+    );
 
-  const cleanupUnsavedUpload = async (url: string) => {
-    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
-    await deleteFirebaseStorageMediaByUrl(url);
-  };
+  const generateAndSetAutoThumbnail = useCallback(
+    async (sourceFile: File) => {
+      setThumbGenerating(true);
+      try {
+        const thumbResult = await generateProductThumbnailFile(sourceFile);
+        const managed = createResumableMediaUpload({
+          file: thumbResult.file,
+          kind: 'image',
+          folder: 'products/thumbnails',
+          optimizePreset: false,
+          uploadKey: `thumb-${Date.now()}-${sourceFile.name}`,
+        });
+        const uploaded = await managed.promise;
+        trackSessionUpload(uploaded.url);
+        setForm((prev) => {
+          const oldThumb = prev.thumbnailUrl;
+          if (oldThumb && oldThumb !== uploaded.url) {
+            void handleReplacedUrl(oldThumb);
+          }
+          return { ...prev, thumbnailUrl: uploaded.url };
+        });
+      } catch {
+        // Non-fatal: product still uses primary imageUrl as fallback
+      } finally {
+        setThumbGenerating(false);
+      }
+    },
+    [handleReplacedUrl, trackSessionUpload]
+  );
 
-  const handleUpload = async (file: File, target: UploadTarget) => {
-    setMediaError(null);
-
-    if (target === 'video') {
-      const err = validateVideoFileBeforeUpload(file);
-      if (err) {
-        setMediaError(err);
-        notify(err, 'error');
-        return;
-      }
-      const inspected = await inspectVideoFile(file);
-      const warn = checkRecommendedDimensions(
-        inspected.width,
-        inspected.height,
-        VIDEO_SPECS.product_video.width,
-        VIDEO_SPECS.product_video.height,
-        VIDEO_SPECS.product_video.label
-      );
-      setMediaWarnings((p) => ({ ...p, video: warn || undefined }));
-    } else {
-      const err = validateImageFileBeforeUpload(file, false);
-      if (err) {
-        setMediaError(err);
-        notify(err, 'error');
-        return;
-      }
-      if (target === 'poster') {
-        const inspected = await inspectImageFile(file);
-        const warn = checkRecommendedDimensions(
-          inspected.width,
-          inspected.height,
-          VIDEO_SPECS.poster.width,
-          VIDEO_SPECS.poster.height,
-          VIDEO_SPECS.poster.label
-        );
-        setMediaWarnings((p) => ({ ...p, poster: warn || undefined }));
-      }
+  const startSingleGalleryUpload = (uploadId: string, file: File, existingPreview?: string) => {
+    const validationErr = validateImageFileBeforeUpload(file, false);
+    if (validationErr) {
+      setMediaError(validationErr);
+      notify(validationErr, 'error');
+      return;
     }
 
-    setProgress((p) => ({ ...p, [target]: 0 }));
-    try {
-      const result = await uploadMediaWithProgress({
-        file,
-        kind: target === 'video' ? 'video' : 'image',
-        folder: 'products',
-        onProgress: (pct) => setProgress((p) => ({ ...p, [target]: pct })),
-      });
+    const previewUrl = existingPreview || URL.createObjectURL(file);
+    const managed = createResumableMediaUpload({
+      file,
+      kind: 'image',
+      folder: 'products',
+      optimizePreset: 'product',
+      uploadKey: `gallery-${uploadId}-${file.name}`,
+      onProgress: (info) => {
+        setGalleryUploads((prev) =>
+          prev.map((item) =>
+            item.id === uploadId ? { ...item, progress: info, error: undefined } : item
+          )
+        );
+      },
+    });
 
-      if (target === 'image') {
-        if (form.imageUrl && form.imageUrl !== result.url) {
-          await cleanupUnsavedUpload(form.imageUrl);
+    setGalleryUploads((prev) => {
+      const exists = prev.some((i) => i.id === uploadId);
+      const nextItem: GalleryUploadItem = {
+        id: uploadId,
+        file,
+        previewUrl,
+        progress: {
+          percent: 0,
+          bytesTransferred: 0,
+          totalBytes: file.size,
+          state: 'running',
+        },
+        task: managed,
+      };
+      return exists ? prev.map((i) => (i.id === uploadId ? nextItem : i)) : [...prev, nextItem];
+    });
+
+    managed.promise
+      .then((result) => {
+        trackSessionUpload(result.url);
+        let shouldAutoThumb = false;
+        setForm((prev) => {
+          const cleanExisting = prev.imageUrls.filter(
+            (u) => u && (u !== DEFAULT_FALLBACK_PRODUCT_IMG || prev.imageUrls.length > 1)
+          );
+          const nextUrls = Array.from(new Set([...cleanExisting, result.url])).slice(
+            0,
+            FIRESTORE_MAX_IMAGES
+          );
+          const shouldPromotePrimary =
+            !prev.imageUrl || prev.imageUrl === DEFAULT_FALLBACK_PRODUCT_IMG;
+          const nextPrimary = shouldPromotePrimary ? result.url : prev.imageUrl;
+          if (shouldPromotePrimary || !prev.thumbnailUrl) {
+            shouldAutoThumb = true;
+          }
+          return {
+            ...prev,
+            imageUrl: nextPrimary,
+            imageUrls: nextUrls,
+          };
+        });
+        if (shouldAutoThumb) {
+          void generateAndSetAutoThumbnail(file);
         }
-        setForm((prev) => ({ ...prev, imageUrl: result.url }));
-        notify('Product image uploaded.', 'success');
-      } else if (target === 'video') {
-        if (form.demoVideoUrl && form.demoVideoUrl !== result.url) {
-          await cleanupUnsavedUpload(form.demoVideoUrl);
-        }
-        setForm((prev) => ({
-          ...prev,
-          demoVideoUrl: result.url,
-          demoVideoFileName: result.originalName || result.filename,
-          demoVideoSize: result.size,
-        }));
+        setGalleryUploads((prev) => {
+          const found = prev.find((i) => i.id === uploadId);
+          if (found) URL.revokeObjectURL(found.previewUrl);
+          return prev.filter((i) => i.id !== uploadId);
+        });
         notify(
-          `Product MP4 video uploaded (${formatFileSize(result.size)}). Save product to apply.`,
+          `Uploaded product image (${formatFileSize(result.size)}).`,
           'success'
         );
-      } else {
-        if (form.demoVideoPosterUrl && form.demoVideoPosterUrl !== result.url) {
-          await cleanupUnsavedUpload(form.demoVideoPosterUrl);
+      })
+      .catch((err: unknown) => {
+        const code = (err as { code?: string })?.code;
+        if (code === 'storage/canceled') {
+          setGalleryUploads((prev) => {
+            const found = prev.find((i) => i.id === uploadId);
+            if (found) URL.revokeObjectURL(found.previewUrl);
+            return prev.filter((i) => i.id !== uploadId);
+          });
+          return;
         }
-        setForm((prev) => ({ ...prev, demoVideoPosterUrl: result.url }));
-        notify('Video thumbnail / poster uploaded.', 'success');
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Upload failed.';
-      setMediaError(msg);
-      notify(msg, 'error');
-    } finally {
-      setProgress((p) => ({ ...p, [target]: null }));
-    }
+        const msg = err instanceof Error ? err.message : 'Image upload failed.';
+        setGalleryUploads((prev) =>
+          prev.map((item) =>
+            item.id === uploadId
+              ? {
+                  ...item,
+                  error: msg,
+                  task: null,
+                  progress: { ...item.progress, state: 'error' },
+                }
+              : item
+          )
+        );
+        setMediaError(msg);
+      });
   };
 
-  const handleClearMedia = async (target: UploadTarget) => {
-    if (target === 'video') {
-      await cleanupUnsavedUpload(form.demoVideoUrl);
-      setForm((prev) => ({
-        ...prev,
-        demoVideoUrl: '',
-        demoVideoFileName: '',
-        demoVideoSize: 0,
-      }));
-      setMediaWarnings((p) => ({ ...p, video: undefined }));
-      notify('Product video removed. Save product to confirm.', 'info');
-    } else if (target === 'poster') {
-      await cleanupUnsavedUpload(form.demoVideoPosterUrl);
-      setForm((prev) => ({ ...prev, demoVideoPosterUrl: '' }));
-      setMediaWarnings((p) => ({ ...p, poster: undefined }));
-      notify('Video thumbnail removed.', 'info');
-    } else {
-      await cleanupUnsavedUpload(form.imageUrl);
-      setForm((prev) => ({
-        ...prev,
-        imageUrl: '/src/assets/images/cat_n8n_workflows_1796212536522.jpg',
-      }));
-      notify('Product image reset to category fallback.', 'info');
+  const handleMultiGallerySelect = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setMediaError(null);
+    const currentCount = form.imageUrls.filter((u) => u !== DEFAULT_FALLBACK_PRODUCT_IMG).length;
+    const remainingSlots = Math.max(0, FIRESTORE_MAX_IMAGES - currentCount);
+    const files = Array.from(fileList).slice(0, remainingSlots || FIRESTORE_MAX_IMAGES);
+    if (fileList.length > files.length) {
+      notify(`Maximum ${FIRESTORE_MAX_IMAGES} product images allowed. Extra files skipped.`, 'info');
     }
+    files.forEach((file, idx) => {
+      const id = `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+      startSingleGalleryUpload(id, file);
+    });
+  };
+
+  const handleSetPrimaryImage = (url: string) => {
+    setForm((prev) => {
+      const ordered = [url, ...prev.imageUrls.filter((u) => u !== url)];
+      return {
+        ...prev,
+        imageUrl: url,
+        imageUrls: ordered,
+      };
+    });
+    notify('Primary product image updated.', 'info');
+  };
+
+  const handleRemoveGalleryImage = async (url: string) => {
+    await handleReplacedUrl(url);
+    setForm((prev) => {
+      const remaining = prev.imageUrls.filter((u) => u !== url);
+      const nextPrimary =
+        prev.imageUrl === url ? remaining[0] || DEFAULT_FALLBACK_PRODUCT_IMG : prev.imageUrl;
+      return {
+        ...prev,
+        imageUrl: nextPrimary,
+        imageUrls: remaining.length > 0 ? remaining : [DEFAULT_FALLBACK_PRODUCT_IMG],
+      };
+    });
+  };
+
+  const handleAddManualImageUrl = () => {
+    const clean = manualImageInput.trim();
+    if (!clean) return;
+    setForm((prev) => {
+      const existing = prev.imageUrls.filter((u) => u !== DEFAULT_FALLBACK_PRODUCT_IMG);
+      const next = Array.from(new Set([...existing, clean])).slice(0, FIRESTORE_MAX_IMAGES);
+      const nextPrimary =
+        !prev.imageUrl || prev.imageUrl === DEFAULT_FALLBACK_PRODUCT_IMG ? clean : prev.imageUrl;
+      return {
+        ...prev,
+        imageUrl: nextPrimary,
+        imageUrls: next,
+      };
+    });
+    setManualImageInput('');
+  };
+
+  const closeFormAndCleanup = async () => {
+    galleryUploadsRef.current.forEach((item) => {
+      item.task?.cancel();
+      URL.revokeObjectURL(item.previewUrl);
+    });
+    setGalleryUploads([]);
+    await discardSessionUploads();
+    setShowForm(false);
   };
 
   const openNew = () => {
     setEditingId(null);
     setEditingFirestoreId(null);
+    initPersisted([]);
     setForm({
       ...EMPTY_FORM,
       originalPrice: convertUsdToInr(EMPTY_FORM.originalPriceUsd, activeRate),
       discountedPrice: convertUsdToInr(EMPTY_FORM.discountedPriceUsd, activeRate),
     });
-    setMediaWarnings({});
     setMediaError(null);
     setShowForm(true);
   };
@@ -267,10 +398,18 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const openEdit = (p: AdminProductRow) => {
     setEditingId(p.id);
     setEditingFirestoreId(p.firestoreId || p.slug || null);
-    setMediaWarnings({});
     setMediaError(null);
     const dual = getProductDualPrices(p, activeRate);
     const baseCur = p.baseCurrency === 'USD' ? 'USD' : 'INR';
+    const normalizedGallery = Array.from(
+      new Set([p.imageUrl, ...(p.imageUrls || [])].map((u) => (u || '').trim()).filter(Boolean))
+    );
+    initPersisted([
+      ...normalizedGallery,
+      p.thumbnailUrl,
+      p.demoVideoUrl,
+      p.demoVideoPosterUrl,
+    ]);
     setForm({
       title: p.title,
       category: p.category,
@@ -279,8 +418,13 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
       originalPrice: p.originalPrice,
       discountedPrice: p.discountedPrice,
       originalPriceUsd: dual.originalUsd,
-      discountedPriceUsd: p.discountedPriceUsd && p.discountedPriceUsd > 0 ? p.discountedPriceUsd : convertInrToUsd(p.discountedPrice, activeRate),
+      discountedPriceUsd:
+        p.discountedPriceUsd && p.discountedPriceUsd > 0
+          ? p.discountedPriceUsd
+          : convertInrToUsd(p.discountedPrice, activeRate),
       imageUrl: p.imageUrl,
+      imageUrls: normalizedGallery.length > 0 ? normalizedGallery : [p.imageUrl],
+      thumbnailUrl: p.thumbnailUrl || '',
       demoVideoUrl: p.demoVideoUrl || '',
       demoVideoPosterUrl: p.demoVideoPosterUrl || '',
       demoVideoFileName: p.demoVideoFileName || '',
@@ -307,8 +451,16 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
     setSaving(true);
     setMediaError(null);
     try {
+      const normalizedImages = Array.from(
+        new Set([form.imageUrl, ...form.imageUrls].map((u) => u.trim()).filter(Boolean))
+      ).slice(0, FIRESTORE_MAX_IMAGES);
+      const primaryImage = normalizedImages[0] || DEFAULT_FALLBACK_PRODUCT_IMG;
+
       const payload = {
         ...form,
+        imageUrl: primaryImage,
+        imageUrls: normalizedImages.length > 0 ? normalizedImages : [primaryImage],
+        thumbnailUrl: form.thumbnailUrl.trim() || undefined,
         baseCurrency: form.baseCurrency,
         originalPrice:
           form.baseCurrency === 'USD'
@@ -342,6 +494,14 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
         },
         editingFirestoreId || editingItem?.firestoreId || editingItem?.slug || null
       );
+
+      await commitSavedUrls([
+        primaryImage,
+        ...normalizedImages,
+        payload.thumbnailUrl,
+        payload.demoVideoUrl,
+        payload.demoVideoPosterUrl,
+      ]);
 
       notify(
         editingId ? 'Product updated in Cloud Firestore.' : 'Product created in Cloud Firestore.',
@@ -383,11 +543,14 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const handleDelete = async (p: AdminProductRow) => {
     try {
       await deleteProductFromFirestore(p.firestoreId || p.slug);
-      await Promise.allSettled([
-        deleteFirebaseStorageMediaByUrl(p.imageUrl),
-        deleteFirebaseStorageMediaByUrl(p.demoVideoUrl),
-        deleteFirebaseStorageMediaByUrl(p.demoVideoPosterUrl || ''),
-      ]);
+      const urlsToDelete = Array.from(
+        new Set(
+          [p.imageUrl, ...(p.imageUrls || []), p.thumbnailUrl, p.demoVideoUrl, p.demoVideoPosterUrl]
+            .map((u) => (u || '').trim())
+            .filter(Boolean)
+        )
+      );
+      await Promise.allSettled(urlsToDelete.map((url) => deleteFirebaseStorageMediaByUrl(url)));
       setConfirmDeleteId(null);
       notify('Product deleted.', 'info');
       await Promise.all([loadProducts(), refreshStorefront()]);
@@ -490,7 +653,9 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
             </h3>
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
             >
               <X className="h-4 w-4" />
@@ -745,55 +910,218 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
               />
             </div>
 
-            {/* Product Image Upload + URL */}
-            <div className="lg:col-span-2 space-y-2">
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                Product Image URL or Upload (WebP / AVIF / JPEG / PNG)
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={form.imageUrl}
-                  onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                  className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-[#F4F7FF] px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+            {/* Multi-Image Product Gallery + Auto 400x400 Thumbnail */}
+            <div className="lg:col-span-3 space-y-4 rounded-xl border border-slate-200 bg-[#F4F7FF]/50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#172554] dark:text-slate-100">
+                    <ImageIcon className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+                    <span>Product Images &amp; Auto-Optimized Gallery (Max {FIRESTORE_MAX_IMAGES})</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    JPG, PNG, WebP, or AVIF are compressed &amp; resized up to{' '}
+                    {IMAGE_OPTIMIZATION_PRESETS.product.maxWidth}px before upload. Primary image also
+                    auto-generates a 400×400 card thumbnail.
+                  </p>
+                </div>
+                <label className="btn-gradient inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold">
                   <Upload className="h-3.5 w-3.5" />
-                  <span>{progress.image !== null ? `${progress.image}%` : 'Upload'}</span>
+                  <span>Upload Images (Multi)</span>
                   <input
                     type="file"
+                    multiple
                     accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                    disabled={progress.image !== null}
                     className="hidden"
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
+                      handleMultiGallerySelect(e.target.files);
                       e.target.value = '';
-                      if (f) handleUpload(f, 'image');
                     }}
                   />
                 </label>
               </div>
-              {progress.image !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#2563EB] transition-all"
-                    style={{ width: `${progress.image}%` }}
-                  />
+
+              {/* Active Gallery Queue (pre-upload previews + real-time progress + cancel/retry) */}
+              {galleryUploads.length > 0 && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {galleryUploads.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-3 rounded-lg border border-blue-200 bg-white p-2.5 dark:border-blue-900/50 dark:bg-slate-900"
+                    >
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="h-12 w-14 shrink-0 rounded border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate font-semibold text-[#172554] dark:text-slate-100">
+                            {item.file.name}
+                          </span>
+                          <span className="font-mono text-slate-500 dark:text-slate-400">
+                            {item.progress.percent}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div
+                            className={`h-full transition-all ${
+                              item.error ? 'bg-red-600' : 'bg-[#2563EB]'
+                            }`}
+                            style={{ width: `${item.progress.percent}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                          <span>
+                            {item.error
+                              ? item.error
+                              : `${formatFileSize(item.progress.bytesTransferred)} / ${formatFileSize(
+                                  item.progress.totalBytes
+                                )}`}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {item.error ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  startSingleGalleryUpload(item.id, item.file, item.previewUrl)
+                                }
+                                className="inline-flex items-center gap-0.5 font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>Retry</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => item.task?.cancel()}
+                                className="font-semibold text-red-600 hover:underline dark:text-red-400"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                Demo Preview URL (Optional)
-              </label>
-              <input
-                type="url"
-                value={form.demoPreviewUrl}
-                onChange={(e) => setForm({ ...form, demoPreviewUrl: e.target.value })}
-                placeholder="https://..."
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
+              {/* Current Gallery Images with Set Primary & Remove */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {form.imageUrls.map((url, idx) => {
+                  const isPrimary = url === form.imageUrl || (idx === 0 && !form.imageUrl);
+                  return (
+                    <div
+                      key={`${url}-${idx}`}
+                      className={`group relative overflow-hidden rounded-lg border bg-white p-1.5 dark:bg-slate-900 ${
+                        isPrimary
+                          ? 'border-[#2563EB] ring-2 ring-[#2563EB]/20 dark:border-blue-400'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <img
+                        src={resolveAssetUrl(url)}
+                        alt={`Product gallery ${idx + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="aspect-[4/3] w-full rounded object-cover bg-slate-100 dark:bg-slate-800"
+                      />
+                      <div className="mt-1.5 flex items-center justify-between gap-1">
+                        {isPrimary ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB] dark:bg-blue-950 dark:text-blue-300">
+                            <Star className="h-2.5 w-2.5 fill-current" />
+                            <span>Primary</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleSetPrimaryImage(url)}
+                            className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:border-[#2563EB] hover:text-[#2563EB] dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Set Primary
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleRemoveGalleryImage(url);
+                          }}
+                          aria-label="Remove product image"
+                          className="rounded p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Paste image URL + Thumbnail field + Demo Preview URL */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
+                    Add Image by URL (Optional)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={manualImageInput}
+                      onChange={(e) => setManualImageInput(e.target.value)}
+                      placeholder="https://... or /src/assets/..."
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddManualImageUrl}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      Add URL
+                    </button>
+                  </div>
+                  <div className="pt-1">
+                    <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
+                      Demo Preview URL (Optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={form.demoPreviewUrl}
+                      onChange={(e) => setForm({ ...form, demoPreviewUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <AdminMediaField
+                    label={
+                      thumbGenerating
+                        ? 'Product Thumbnail (Generating 400×400...)'
+                        : 'Product Card Thumbnail (400×400 Auto/Custom)'
+                    }
+                    badge="400 × 400 px"
+                    kind="image"
+                    folder="products/thumbnails"
+                    optimizePreset="thumbnail"
+                    value={form.thumbnailUrl}
+                    onChange={(nextUrl) => setForm((prev) => ({ ...prev, thumbnailUrl: nextUrl }))}
+                    onUploadingChange={(isUp) =>
+                      setFieldUploading((prev) => ({ ...prev, thumbnail: isUp }))
+                    }
+                    onUploaded={async (result, previousUrl) => {
+                      trackSessionUpload(result.url);
+                      if (previousUrl && previousUrl !== result.url) {
+                        await handleReplacedUrl(previousUrl);
+                      }
+                    }}
+                    onCleared={async (previousUrl) => {
+                      await handleReplacedUrl(previousUrl);
+                    }}
+                    placeholder="Auto-generated from primary photo, or upload custom"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Individual Product Video & Thumbnail / Poster Management */}
@@ -801,169 +1129,95 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#172554] dark:text-slate-100">
                   <Film className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
-                  <span>Product Demo Video & Thumbnail / Poster</span>
+                  <span>Product Demo Video &amp; Video Poster</span>
                 </div>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Product videos never autoplay on product pages; fallback image shows if omitted.
+                  Resumable MP4 upload with pause/resume. Product videos only load when visitors
+                  click Play.
                 </span>
               </div>
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                <div className="space-y-4 lg:col-span-7">
-                  {/* Product Video Upload */}
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-semibold text-[#172554] dark:text-slate-200">
-                        {VIDEO_SPECS.product_video.label} (MP4 Only)
-                      </label>
-                      <span className="rounded bg-blue-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E40AF] dark:bg-blue-950 dark:text-blue-300">
-                        {VIDEO_SPECS.product_video.dimensions}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        value={form.demoVideoUrl}
-                        onChange={(e) =>
-                          setForm({
-                            ...form,
-                            demoVideoUrl: e.target.value,
-                            demoVideoFileName: e.target.value ? form.demoVideoFileName : '',
-                            demoVideoSize: e.target.value ? form.demoVideoSize : 0,
-                          })
-                        }
-                        placeholder="/uploads/... or https://.../demo.mp4"
-                        className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                      />
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>
-                          {progress.video !== null
-                            ? `${progress.video}%`
-                            : form.demoVideoUrl
-                              ? 'Replace MP4'
-                              : 'Upload MP4'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="video/mp4,.mp4"
-                          disabled={progress.video !== null}
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            if (f) handleUpload(f, 'video');
-                          }}
-                        />
-                      </label>
-                      {form.demoVideoUrl && (
-                        <button
-                          type="button"
-                          onClick={() => handleClearMedia('video')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
+                <div className="space-y-3 lg:col-span-7">
+                  <AdminMediaField
+                    label={`${VIDEO_SPECS.product_video.label} (MP4 Only)`}
+                    badge={VIDEO_SPECS.product_video.dimensions}
+                    kind="video"
+                    folder="products/videos"
+                    value={form.demoVideoUrl}
+                    onChange={(nextUrl) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        demoVideoUrl: nextUrl,
+                        demoVideoFileName: nextUrl ? prev.demoVideoFileName : '',
+                        demoVideoSize: nextUrl ? prev.demoVideoSize : 0,
+                      }))
+                    }
+                    onUploadingChange={(isUp) =>
+                      setFieldUploading((prev) => ({ ...prev, video: isUp }))
+                    }
+                    onUploaded={async (result, previousUrl) => {
+                      trackSessionUpload(result.url);
+                      if (previousUrl && previousUrl !== result.url) {
+                        await handleReplacedUrl(previousUrl);
+                      }
+                      setForm((prev) => ({
+                        ...prev,
+                        demoVideoUrl: result.url,
+                        demoVideoFileName: result.originalName || result.filename,
+                        demoVideoSize: result.size,
+                      }));
+                      notify(
+                        `Product MP4 video uploaded (${formatFileSize(result.size)}). Save product to apply.`,
+                        'success'
+                      );
+                    }}
+                    onCleared={async (previousUrl) => {
+                      await handleReplacedUrl(previousUrl);
+                      setForm((prev) => ({
+                        ...prev,
+                        demoVideoUrl: '',
+                        demoVideoFileName: '',
+                        demoVideoSize: 0,
+                      }));
+                    }}
+                    specTarget={{
+                      width: VIDEO_SPECS.product_video.width,
+                      height: VIDEO_SPECS.product_video.height,
+                      label: VIDEO_SPECS.product_video.label,
+                    }}
+                  />
 
-                    {progress.video !== null && (
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-[11px] font-semibold text-[#2563EB] dark:text-blue-400">
-                          <span>Uploading product video...</span>
-                          <span className="font-mono">{progress.video}%</span>
-                        </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                          <div
-                            className="h-full bg-[#2563EB] transition-all"
-                            style={{ width: `${progress.video}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {(form.demoVideoFileName || form.demoVideoSize > 0) && (
-                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        Video file:{' '}
-                        <span className="font-semibold text-[#172554] dark:text-slate-200">
-                          {form.demoVideoFileName || 'Uploaded MP4'}
-                        </span>{' '}
-                        {form.demoVideoSize > 0 && `(${formatFileSize(form.demoVideoSize)})`}
-                      </div>
-                    )}
-
-                    {mediaWarnings.video && (
-                      <div className="flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>{mediaWarnings.video}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Video Thumbnail / Poster Upload */}
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-200">
-                        <ImageIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>{VIDEO_SPECS.poster.label} (Optional)</span>
-                      </label>
-                      <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                        {VIDEO_SPECS.poster.dimensions}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        value={form.demoVideoPosterUrl}
-                        onChange={(e) => setForm({ ...form, demoVideoPosterUrl: e.target.value })}
-                        placeholder="Defaults to product image if left blank"
-                        className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                      />
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>
-                          {progress.poster !== null ? `${progress.poster}%` : 'Upload Poster'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                          disabled={progress.poster !== null}
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            if (f) handleUpload(f, 'poster');
-                          }}
-                        />
-                      </label>
-                      {form.demoVideoPosterUrl && (
-                        <button
-                          type="button"
-                          onClick={() => handleClearMedia('poster')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {progress.poster !== null && (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                        <div
-                          className="h-full bg-emerald-600 transition-all"
-                          style={{ width: `${progress.poster}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {mediaWarnings.poster && (
-                      <div className="flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>{mediaWarnings.poster}</span>
-                      </div>
-                    )}
-                  </div>
+                  <AdminMediaField
+                    label={`${VIDEO_SPECS.poster.label} (Optional)`}
+                    badge={VIDEO_SPECS.poster.dimensions}
+                    kind="image"
+                    folder="products/thumbnails"
+                    optimizePreset="poster"
+                    value={form.demoVideoPosterUrl}
+                    onChange={(nextUrl) =>
+                      setForm((prev) => ({ ...prev, demoVideoPosterUrl: nextUrl }))
+                    }
+                    onUploadingChange={(isUp) =>
+                      setFieldUploading((prev) => ({ ...prev, poster: isUp }))
+                    }
+                    onUploaded={async (result, previousUrl) => {
+                      trackSessionUpload(result.url);
+                      if (previousUrl && previousUrl !== result.url) {
+                        await handleReplacedUrl(previousUrl);
+                      }
+                      notify('Video thumbnail / poster uploaded.', 'success');
+                    }}
+                    onCleared={async (previousUrl) => {
+                      await handleReplacedUrl(previousUrl);
+                    }}
+                    specTarget={{
+                      width: VIDEO_SPECS.poster.width,
+                      height: VIDEO_SPECS.poster.height,
+                      label: VIDEO_SPECS.poster.label,
+                    }}
+                    placeholder="Defaults to product thumbnail if left blank"
+                  />
                 </div>
 
                 {/* Product Video Thumbnail / Player Preview */}
@@ -974,11 +1228,12 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
                   <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
                     <MediaVideoPlayer
                       videoUrl={form.demoVideoUrl}
-                      posterUrl={form.demoVideoPosterUrl || form.imageUrl}
+                      posterUrl={form.demoVideoPosterUrl || form.thumbnailUrl || form.imageUrl}
                       alt={form.title || 'Product preview'}
                       autoplay={false}
                       loop={false}
                       muted={false}
+                      lazy={true}
                       showFullscreen={true}
                       className="aspect-[16/9] w-full"
                     />
@@ -1074,7 +1329,9 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
           <div className="mt-6 flex justify-end gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               Cancel
@@ -1125,8 +1382,10 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <img
-                          src={resolveAssetUrl(p.imageUrl)}
+                          src={resolveAssetUrl(p.thumbnailUrl || p.imageUrl)}
                           alt={p.title}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-10 w-14 rounded border border-slate-200 object-cover dark:border-slate-700"
                         />

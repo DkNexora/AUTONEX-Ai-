@@ -110,6 +110,7 @@ export function HomePage() {
     'featured' | 'bestsellers' | 'new' | 'offers'
   >('featured');
   const [bannerIndex, setBannerIndex] = useState(0);
+  const [bannerImgLoaded, setBannerImgLoaded] = useState(false);
   const [bannerImgFailed, setBannerImgFailed] = useState(false);
   const [failedCatKeys, setFailedCatKeys] = useState<Record<string, boolean>>({});
 
@@ -141,6 +142,7 @@ export function HomePage() {
   // Auto-rotate promotional banners based on configured displayDuration
   useEffect(() => {
     setBannerImgFailed(false);
+    setBannerImgLoaded(false);
   }, [bannerIndex, banners]);
 
   useEffect(() => {
@@ -302,7 +304,13 @@ export function HomePage() {
               {(() => {
                 const current = banners[bannerIndex % banners.length];
                 const fallbackPromo = '/src/assets/images/promo_monthly_offer_1796212538649.jpg';
-                const desktopImg = current.imageUrl || fallbackPromo;
+                const isVideoBanner =
+                  current.mediaType === 'video' &&
+                  Boolean((current.mediaUrl || '').trim() || (current.mobileMediaUrl || '').trim());
+                const desktopImg =
+                  (!isVideoBanner ? current.mediaUrl : '') || current.imageUrl || fallbackPromo;
+                const posterImg = current.posterUrl || current.imageUrl || fallbackPromo;
+
                 return (
                   <div className="grid grid-cols-1 items-stretch lg:grid-cols-12">
                     <div className="flex flex-col justify-center p-6 sm:p-10 lg:col-span-7">
@@ -361,29 +369,49 @@ export function HomePage() {
                       </div>
                     </div>
                     <div className="relative flex min-h-[220px] sm:min-h-[260px] items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-900 lg:col-span-5">
-                      <picture className="block h-full w-full">
-                        {!bannerImgFailed && current.mobileImageUrl && (
-                          <source
-                            media="(max-width: 767px)"
-                            srcSet={resolveAssetUrl(current.mobileImageUrl)}
-                          />
-                        )}
-                        {!bannerImgFailed && current.tabletImageUrl && (
-                          <source
-                            media="(max-width: 1023px)"
-                            srcSet={resolveAssetUrl(current.tabletImageUrl)}
-                          />
-                        )}
-                        <img
-                          src={resolveAssetUrl(bannerImgFailed ? fallbackPromo : desktopImg)}
+                      {isVideoBanner ? (
+                        <MediaVideoPlayer
+                          videoUrl={current.mediaUrl || ''}
+                          mobileVideoUrl={current.mobileMediaUrl || ''}
+                          posterUrl={posterImg}
                           alt={current.title}
-                          referrerPolicy="no-referrer"
-                          onError={() => {
-                            if (!bannerImgFailed) setBannerImgFailed(true);
-                          }}
-                          className="h-full w-full object-cover"
+                          autoplay={current.autoplay ?? true}
+                          loop={current.loop ?? true}
+                          muted={current.muted ?? true}
+                          lazy={false}
+                          showFullscreen={true}
+                          className="h-full w-full min-h-[240px]"
                         />
-                      </picture>
+                      ) : (
+                        <picture className="relative block h-full w-full">
+                          {!bannerImgLoaded && !bannerImgFailed && (
+                            <div className="absolute inset-0 animate-pulse bg-slate-200 dark:bg-slate-800" />
+                          )}
+                          {!bannerImgFailed && current.mobileImageUrl && (
+                            <source
+                              media="(max-width: 767px)"
+                              srcSet={resolveAssetUrl(current.mobileImageUrl)}
+                            />
+                          )}
+                          {!bannerImgFailed && current.tabletImageUrl && (
+                            <source
+                              media="(max-width: 1023px)"
+                              srcSet={resolveAssetUrl(current.tabletImageUrl)}
+                            />
+                          )}
+                          <img
+                            src={resolveAssetUrl(bannerImgFailed ? fallbackPromo : desktopImg)}
+                            alt={current.title}
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onLoad={() => setBannerImgLoaded(true)}
+                            onError={() => {
+                              if (!bannerImgFailed) setBannerImgFailed(true);
+                            }}
+                            className="h-full w-full object-cover"
+                          />
+                        </picture>
+                      )}
                     </div>
                   </div>
                 );
@@ -435,6 +463,8 @@ export function HomePage() {
                     <img
                       src={resolveAssetUrl(cat.image)}
                       alt={cat.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() =>
                         setFailedCatKeys((prev) => ({ ...prev, [cat.key]: true }))

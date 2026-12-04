@@ -1,40 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Film,
-  Image as ImageIcon,
   MessageCircle,
   Monitor,
   Save,
   Smartphone,
-  Trash2,
-  Upload,
 } from 'lucide-react';
 import { updateProfile } from 'firebase/auth';
 import { useApp } from '../../context/AppContext.tsx';
 import { MediaVideoPlayer } from '../../components/MediaVideoPlayer.tsx';
+import { AdminMediaField, useDeferredMediaCleanup } from '../../components/admin/AdminMediaField.tsx';
 import { auth } from '../../lib/firebase.ts';
 import {
   fetchAdminProfileFromFirestore,
   saveWebsiteSettingsToFirestore,
   updateAdminProfileInFirestore,
 } from '../../lib/firebase-store.ts';
-import {
-  VIDEO_SPECS,
-  checkRecommendedDimensions,
-  deleteFirebaseStorageMediaByUrl,
-  formatFileSize,
-  inspectImageFile,
-  inspectVideoFile,
-  uploadMediaWithProgress,
-  validateImageFileBeforeUpload,
-  validateVideoFileBeforeUpload,
-} from '../../lib/media-upload.ts';
+import { VIDEO_SPECS, formatFileSize } from '../../lib/media-upload.ts';
 
-type VideoUploadSlot = 'desktop' | 'mobile' | 'poster';
+const DEFAULT_HERO_POSTER = '/src/assets/images/hero_automation_banner_1796212537207.jpg';
 
 export function AdminVideoBannerTab() {
   const { settings, refreshStorefront, notify } = useApp();
+  const { initPersisted, trackSessionUpload, handleReplacedUrl, commitSavedUrls } =
+    useDeferredMediaCleanup();
 
   const [form, setForm] = useState({
     showVideoBanner: settings.showVideoBanner,
@@ -50,17 +39,17 @@ export function AdminVideoBannerTab() {
     heroVideoMuted: settings.heroVideoMuted,
   });
 
-  const [uploadProgress, setUploadProgress] = useState<Record<VideoUploadSlot, number | null>>({
-    desktop: null,
-    mobile: null,
-    poster: null,
+  const [uploadingFlags, setUploadingFlags] = useState({
+    desktop: false,
+    mobile: false,
+    poster: false,
   });
-  const [slotWarnings, setSlotWarnings] = useState<Partial<Record<VideoUploadSlot, string>>>({});
   const [slotError, setSlotError] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    initPersisted([settings.heroVideoUrl, settings.heroMobileVideoUrl, settings.heroPosterUrl]);
     setForm({
       showVideoBanner: settings.showVideoBanner,
       heroVideoUrl: settings.heroVideoUrl,
@@ -74,147 +63,9 @@ export function AdminVideoBannerTab() {
       heroVideoLoop: settings.heroVideoLoop,
       heroVideoMuted: settings.heroVideoMuted,
     });
-  }, [settings]);
+  }, [settings, initPersisted]);
 
-  const anyUploading =
-    uploadProgress.desktop !== null ||
-    uploadProgress.mobile !== null ||
-    uploadProgress.poster !== null;
-
-  const cleanupUnsavedUpload = async (url: string) => {
-    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
-    await deleteFirebaseStorageMediaByUrl(url);
-  };
-
-  const handleVideoUpload = async (file: File, slot: 'desktop' | 'mobile') => {
-    setSlotError(null);
-    const validationError = validateVideoFileBeforeUpload(file);
-    if (validationError) {
-      setSlotError(validationError);
-      notify(validationError, 'error');
-      return;
-    }
-
-    const spec = slot === 'desktop' ? VIDEO_SPECS.homepage_video : VIDEO_SPECS.mobile_video;
-    const inspected = await inspectVideoFile(file);
-    const dimWarning = checkRecommendedDimensions(
-      inspected.width,
-      inspected.height,
-      spec.width,
-      spec.height,
-      spec.label
-    );
-    setSlotWarnings((prev) => ({ ...prev, [slot]: dimWarning || undefined }));
-
-    setUploadProgress((prev) => ({ ...prev, [slot]: 0 }));
-    try {
-      const result = await uploadMediaWithProgress({
-        file,
-        kind: 'video',
-        folder: 'site',
-        onProgress: (pct) => setUploadProgress((prev) => ({ ...prev, [slot]: pct })),
-      });
-
-      const previousUrl = slot === 'desktop' ? form.heroVideoUrl : form.heroMobileVideoUrl;
-      if (previousUrl && previousUrl !== result.url) {
-        await cleanupUnsavedUpload(previousUrl);
-      }
-
-      if (slot === 'desktop') {
-        setForm((prev) => ({
-          ...prev,
-          heroVideoUrl: result.url,
-          heroVideoFileName: result.originalName || result.filename,
-          heroVideoSize: result.size,
-        }));
-      } else {
-        setForm((prev) => ({
-          ...prev,
-          heroMobileVideoUrl: result.url,
-          heroMobileVideoFileName: result.originalName || result.filename,
-          heroMobileVideoSize: result.size,
-        }));
-      }
-      notify(
-        `${spec.label} uploaded (${formatFileSize(result.size)}). Click Publish to save live.`,
-        'success'
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Video upload failed.';
-      setSlotError(msg);
-      notify(msg, 'error');
-    } finally {
-      setUploadProgress((prev) => ({ ...prev, [slot]: null }));
-    }
-  };
-
-  const handlePosterUpload = async (file: File) => {
-    setSlotError(null);
-    const validationError = validateImageFileBeforeUpload(file, false);
-    if (validationError) {
-      setSlotError(validationError);
-      notify(validationError, 'error');
-      return;
-    }
-
-    const inspected = await inspectImageFile(file);
-    const dimWarning = checkRecommendedDimensions(
-      inspected.width,
-      inspected.height,
-      VIDEO_SPECS.poster.width,
-      VIDEO_SPECS.poster.height,
-      VIDEO_SPECS.poster.label
-    );
-    setSlotWarnings((prev) => ({ ...prev, poster: dimWarning || undefined }));
-
-    setUploadProgress((prev) => ({ ...prev, poster: 0 }));
-    try {
-      const result = await uploadMediaWithProgress({
-        file,
-        kind: 'image',
-        folder: 'site',
-        onProgress: (pct) => setUploadProgress((prev) => ({ ...prev, poster: pct })),
-      });
-      if (form.heroPosterUrl && form.heroPosterUrl !== result.url) {
-        await cleanupUnsavedUpload(form.heroPosterUrl);
-      }
-      setForm((prev) => ({ ...prev, heroPosterUrl: result.url }));
-      notify('Video thumbnail / poster uploaded. Click Publish to save live.', 'success');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Poster upload failed.';
-      setSlotError(msg);
-      notify(msg, 'error');
-    } finally {
-      setUploadProgress((prev) => ({ ...prev, poster: null }));
-    }
-  };
-
-  const handleDeleteSlot = async (slot: VideoUploadSlot) => {
-    if (slot === 'desktop') {
-      await cleanupUnsavedUpload(form.heroVideoUrl);
-      setForm((prev) => ({ ...prev, heroVideoUrl: '', heroVideoFileName: '', heroVideoSize: 0 }));
-      setSlotWarnings((prev) => ({ ...prev, desktop: undefined }));
-      notify('Desktop video cleared. Publish to remove from homepage.', 'info');
-    } else if (slot === 'mobile') {
-      await cleanupUnsavedUpload(form.heroMobileVideoUrl);
-      setForm((prev) => ({
-        ...prev,
-        heroMobileVideoUrl: '',
-        heroMobileVideoFileName: '',
-        heroMobileVideoSize: 0,
-      }));
-      setSlotWarnings((prev) => ({ ...prev, mobile: undefined }));
-      notify('Mobile video cleared. Publish to save changes.', 'info');
-    } else {
-      await cleanupUnsavedUpload(form.heroPosterUrl);
-      setForm((prev) => ({
-        ...prev,
-        heroPosterUrl: '/src/assets/images/hero_automation_banner_1796212537207.jpg',
-      }));
-      setSlotWarnings((prev) => ({ ...prev, poster: undefined }));
-      notify('Poster reset to default fallback image.', 'info');
-    }
-  };
+  const anyUploading = uploadingFlags.desktop || uploadingFlags.mobile || uploadingFlags.poster;
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -223,6 +74,7 @@ export function AdminVideoBannerTab() {
     setSlotError(null);
     try {
       await saveWebsiteSettingsToFirestore(form);
+      await commitSavedUrls([form.heroVideoUrl, form.heroMobileVideoUrl, form.heroPosterUrl]);
       await refreshStorefront();
       notify('Homepage video banner published and live.', 'success');
     } catch (err: unknown) {
@@ -294,261 +146,118 @@ export function AdminVideoBannerTab() {
           onSubmit={handlePublish}
           className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-6"
         >
-          {/* Desktop Homepage Banner Video */}
-          <div className="space-y-2 rounded-lg border border-slate-100 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                <Film className="h-3.5 w-3.5 text-[#2563EB] dark:text-blue-400" />
-                <span>{VIDEO_SPECS.homepage_video.label} (MP4 Only)</span>
-              </label>
-              <span className="rounded bg-blue-100/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E40AF] dark:bg-blue-950 dark:text-blue-300">
-                {VIDEO_SPECS.homepage_video.dimensions}
-              </span>
-            </div>
+          <AdminMediaField
+            label={`${VIDEO_SPECS.homepage_video.label} (MP4 Only)`}
+            badge={VIDEO_SPECS.homepage_video.dimensions}
+            kind="video"
+            folder="site"
+            value={form.heroVideoUrl}
+            onChange={(nextUrl) =>
+              setForm((p) => ({
+                ...p,
+                heroVideoUrl: nextUrl,
+                heroVideoFileName: nextUrl ? p.heroVideoFileName : '',
+                heroVideoSize: nextUrl ? p.heroVideoSize : 0,
+              }))
+            }
+            onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, desktop: up }))}
+            onUploaded={async (result, prevUrl) => {
+              trackSessionUpload(result.url);
+              if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+              setForm((prev) => ({
+                ...prev,
+                heroVideoUrl: result.url,
+                heroVideoFileName: result.originalName || result.filename,
+                heroVideoSize: result.size,
+              }));
+              notify(
+                `${VIDEO_SPECS.homepage_video.label} uploaded (${formatFileSize(result.size)}). Click Publish to save live.`,
+                'success'
+              );
+            }}
+            onCleared={async (prevUrl) => {
+              await handleReplacedUrl(prevUrl);
+              setForm((prev) => ({
+                ...prev,
+                heroVideoUrl: '',
+                heroVideoFileName: '',
+                heroVideoSize: 0,
+              }));
+            }}
+            specTarget={{
+              width: VIDEO_SPECS.homepage_video.width,
+              height: VIDEO_SPECS.homepage_video.height,
+              label: VIDEO_SPECS.homepage_video.label,
+            }}
+          />
 
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={form.heroVideoUrl}
-                onChange={(e) =>
-                  setForm((p) => ({
-                    ...p,
-                    heroVideoUrl: e.target.value,
-                    heroVideoFileName: e.target.value ? p.heroVideoFileName : '',
-                    heroVideoSize: e.target.value ? p.heroVideoSize : 0,
-                  }))
-                }
-                placeholder="/uploads/... or https://.../video.mp4"
-                className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-blue-500">
-                <Upload className="h-3.5 w-3.5" />
-                <span>
-                  {uploadProgress.desktop !== null
-                    ? `${uploadProgress.desktop}%`
-                    : form.heroVideoUrl
-                      ? 'Replace MP4'
-                      : 'Upload MP4'}
-                </span>
-                <input
-                  type="file"
-                  accept="video/mp4,.mp4"
-                  disabled={uploadProgress.desktop !== null}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) handleVideoUpload(f, 'desktop');
-                  }}
-                />
-              </label>
-              {form.heroVideoUrl && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSlot('desktop')}
-                  title="Remove homepage video"
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete</span>
-                </button>
-              )}
-            </div>
+          <AdminMediaField
+            label={`${VIDEO_SPECS.mobile_video.label} (Optional MP4)`}
+            badge={VIDEO_SPECS.mobile_video.dimensions}
+            kind="video"
+            folder="site"
+            value={form.heroMobileVideoUrl}
+            onChange={(nextUrl) =>
+              setForm((p) => ({
+                ...p,
+                heroMobileVideoUrl: nextUrl,
+                heroMobileVideoFileName: nextUrl ? p.heroMobileVideoFileName : '',
+                heroMobileVideoSize: nextUrl ? p.heroMobileVideoSize : 0,
+              }))
+            }
+            onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, mobile: up }))}
+            onUploaded={async (result, prevUrl) => {
+              trackSessionUpload(result.url);
+              if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+              setForm((prev) => ({
+                ...prev,
+                heroMobileVideoUrl: result.url,
+                heroMobileVideoFileName: result.originalName || result.filename,
+                heroMobileVideoSize: result.size,
+              }));
+              notify('Mobile banner video uploaded. Click Publish to save live.', 'success');
+            }}
+            onCleared={async (prevUrl) => {
+              await handleReplacedUrl(prevUrl);
+              setForm((prev) => ({
+                ...prev,
+                heroMobileVideoUrl: '',
+                heroMobileVideoFileName: '',
+                heroMobileVideoSize: 0,
+              }));
+            }}
+            specTarget={{
+              width: VIDEO_SPECS.mobile_video.width,
+              height: VIDEO_SPECS.mobile_video.height,
+              label: VIDEO_SPECS.mobile_video.label,
+            }}
+            placeholder="Optional portrait MP4 for mobile screens"
+          />
 
-            {uploadProgress.desktop !== null && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-semibold text-[#2563EB] dark:text-blue-400">
-                  <span>Uploading MP4 video...</span>
-                  <span className="font-mono">{uploadProgress.desktop}%</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#2563EB] transition-all duration-150"
-                    style={{ width: `${uploadProgress.desktop}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {(form.heroVideoFileName || form.heroVideoSize > 0) && (
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                File:{' '}
-                <span className="font-semibold text-[#172554] dark:text-slate-200">
-                  {form.heroVideoFileName || 'Uploaded MP4'}
-                </span>{' '}
-                {form.heroVideoSize > 0 && `(${formatFileSize(form.heroVideoSize)})`}
-              </div>
-            )}
-
-            {slotWarnings.desktop && (
-              <div className="flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{slotWarnings.desktop}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Mobile Homepage Video (Optional) */}
-          <div className="space-y-2 rounded-lg border border-slate-100 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                <Smartphone className="h-3.5 w-3.5 text-[#7C3AED] dark:text-violet-400" />
-                <span>{VIDEO_SPECS.mobile_video.label} (Optional MP4)</span>
-              </label>
-              <span className="rounded bg-violet-100/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#5B21B6] dark:bg-violet-950 dark:text-violet-300">
-                {VIDEO_SPECS.mobile_video.dimensions}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={form.heroMobileVideoUrl}
-                onChange={(e) =>
-                  setForm((p) => ({
-                    ...p,
-                    heroMobileVideoUrl: e.target.value,
-                    heroMobileVideoFileName: e.target.value ? p.heroMobileVideoFileName : '',
-                    heroMobileVideoSize: e.target.value ? p.heroMobileVideoSize : 0,
-                  }))
-                }
-                placeholder="Optional portrait MP4 for mobile screens"
-                className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-blue-500">
-                <Upload className="h-3.5 w-3.5" />
-                <span>
-                  {uploadProgress.mobile !== null
-                    ? `${uploadProgress.mobile}%`
-                    : form.heroMobileVideoUrl
-                      ? 'Replace'
-                      : 'Upload MP4'}
-                </span>
-                <input
-                  type="file"
-                  accept="video/mp4,.mp4"
-                  disabled={uploadProgress.mobile !== null}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) handleVideoUpload(f, 'mobile');
-                  }}
-                />
-              </label>
-              {form.heroMobileVideoUrl && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSlot('mobile')}
-                  title="Remove mobile video"
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {uploadProgress.mobile !== null && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-semibold text-[#7C3AED] dark:text-violet-400">
-                  <span>Uploading mobile MP4...</span>
-                  <span className="font-mono">{uploadProgress.mobile}%</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#7C3AED] transition-all duration-150"
-                    style={{ width: `${uploadProgress.mobile}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {(form.heroMobileVideoFileName || form.heroMobileVideoSize > 0) && (
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                Mobile File:{' '}
-                <span className="font-semibold text-[#172554] dark:text-slate-200">
-                  {form.heroMobileVideoFileName || 'Uploaded Mobile MP4'}
-                </span>{' '}
-                {form.heroMobileVideoSize > 0 && `(${formatFileSize(form.heroMobileVideoSize)})`}
-              </div>
-            )}
-
-            {slotWarnings.mobile && (
-              <div className="flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{slotWarnings.mobile}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Video Thumbnail / Poster Image */}
-          <div className="space-y-2 rounded-lg border border-slate-100 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                <ImageIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{VIDEO_SPECS.poster.label} (Fallback Image)</span>
-              </label>
-              <span className="rounded bg-emerald-100/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                {VIDEO_SPECS.poster.dimensions}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={form.heroPosterUrl}
-                onChange={(e) => setForm((p) => ({ ...p, heroPosterUrl: e.target.value }))}
-                className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-blue-500">
-                <Upload className="h-3.5 w-3.5" />
-                <span>
-                  {uploadProgress.poster !== null ? `${uploadProgress.poster}%` : 'Upload Poster'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                  disabled={uploadProgress.poster !== null}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) handlePosterUpload(f);
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => handleDeleteSlot('poster')}
-                title="Reset poster image"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {uploadProgress.poster !== null && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                  <span>Uploading poster image...</span>
-                  <span className="font-mono">{uploadProgress.poster}%</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-emerald-600 transition-all duration-150"
-                    style={{ width: `${uploadProgress.poster}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {slotWarnings.poster && (
-              <div className="flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{slotWarnings.poster}</span>
-              </div>
-            )}
-          </div>
+          <AdminMediaField
+            label={`${VIDEO_SPECS.poster.label} (Fallback Image)`}
+            badge={VIDEO_SPECS.poster.dimensions}
+            kind="image"
+            folder="site"
+            optimizePreset="poster"
+            value={form.heroPosterUrl}
+            defaultResetValue={DEFAULT_HERO_POSTER}
+            onChange={(nextUrl) => setForm((p) => ({ ...p, heroPosterUrl: nextUrl }))}
+            onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, poster: up }))}
+            onUploaded={async (result, prevUrl) => {
+              trackSessionUpload(result.url);
+              if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+              notify('Video thumbnail / poster uploaded. Click Publish to save live.', 'success');
+            }}
+            onCleared={async (prevUrl) => {
+              await handleReplacedUrl(prevUrl);
+            }}
+            specTarget={{
+              width: VIDEO_SPECS.poster.width,
+              height: VIDEO_SPECS.poster.height,
+              label: VIDEO_SPECS.poster.label,
+            }}
+          />
 
           <div className="space-y-2.5 border-t border-slate-100 pt-4 dark:border-slate-800">
             <label className="flex items-center gap-2 text-xs font-medium text-[#172554] dark:text-slate-200">

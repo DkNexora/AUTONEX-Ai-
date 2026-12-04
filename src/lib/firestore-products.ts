@@ -25,6 +25,7 @@ export const FIRESTORE_MAX_TITLE_LENGTH = 200;
 export const FIRESTORE_MAX_DESC_LENGTH = 10000;
 export const FIRESTORE_MAX_URL_LENGTH = 1500;
 export const FIRESTORE_MAX_SLUG_LENGTH = 140;
+export const FIRESTORE_MAX_IMAGES = 10;
 
 const CATEGORY_LABELS: Record<string, string> = {
   n8n_workflows: 'n8n Workflows',
@@ -47,6 +48,8 @@ export interface FirestoreProductInput {
   discountedPriceUsd?: number;
   discountPercentage?: number;
   imageUrl?: string;
+  imageUrls?: string[];
+  thumbnailUrl?: string;
   demoVideoUrl?: string;
   demoVideoPosterUrl?: string;
   demoVideoFileName?: string;
@@ -165,6 +168,20 @@ export function mapDocToProduct(docId: string, data: DocumentData, rate = 85): P
     exchangeRate: safeRate,
     effectiveDiscount: discountPct,
     imageUrl: String(data.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg'),
+    imageUrls: (() => {
+      const primary = String(data.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg').trim();
+      const rawList = Array.isArray(data.imageUrls)
+        ? data.imageUrls.map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      if (rawList.length === 0) return primary ? [primary] : [];
+      return (rawList.includes(primary) ? rawList : [primary, ...rawList]).slice(
+        0,
+        FIRESTORE_MAX_IMAGES
+      );
+    })(),
+    thumbnailUrl:
+      String(data.thumbnailUrl || '').trim() ||
+      String(data.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg'),
     demoVideoUrl: String(data.demoVideoUrl || ''),
     demoVideoPosterUrl: String(data.demoVideoPosterUrl || ''),
     demoVideoFileName: String(data.demoVideoFileName || ''),
@@ -186,7 +203,7 @@ export function mapDocToProduct(docId: string, data: DocumentData, rate = 85): P
   };
 }
 
-function buildValidatedFirestoreProductPayload(
+export function buildValidatedFirestoreProductPayload(
   input: FirestoreProductInput,
   uid: string,
   numericId: number,
@@ -227,6 +244,30 @@ function buildValidatedFirestoreProductPayload(
       ? Math.min(5000, Math.round(Number(input.slideCount)))
       : null;
 
+  const rawPrimaryImage = String(input.imageUrl || '').trim().slice(0, FIRESTORE_MAX_URL_LENGTH);
+  const cleanedImageUrls = Array.isArray(input.imageUrls)
+    ? Array.from(
+        new Set(
+          input.imageUrls
+            .map((u) => String(u || '').trim().slice(0, FIRESTORE_MAX_URL_LENGTH))
+            .filter(Boolean)
+        )
+      ).slice(0, FIRESTORE_MAX_IMAGES)
+    : [];
+  const primaryImage =
+    rawPrimaryImage ||
+    cleanedImageUrls[0] ||
+    '/src/assets/images/cat_n8n_workflows_1796212536522.jpg';
+  const imageUrls =
+    cleanedImageUrls.length > 0
+      ? (cleanedImageUrls.includes(primaryImage)
+          ? cleanedImageUrls
+          : [primaryImage, ...cleanedImageUrls]
+        ).slice(0, FIRESTORE_MAX_IMAGES)
+      : [primaryImage];
+  const thumbnailUrl =
+    String(input.thumbnailUrl || '').trim().slice(0, FIRESTORE_MAX_URL_LENGTH) || primaryImage;
+
   return {
     numericId: Math.max(1, Math.round(numericId)),
     slug,
@@ -239,10 +280,9 @@ function buildValidatedFirestoreProductPayload(
     originalPriceUsd,
     discountedPriceUsd,
     discountPercentage,
-    imageUrl: String(input.imageUrl || '/src/assets/images/cat_n8n_workflows_1796212536522.jpg').slice(
-      0,
-      FIRESTORE_MAX_URL_LENGTH
-    ),
+    imageUrl: primaryImage,
+    imageUrls,
+    thumbnailUrl,
     demoVideoUrl: String(input.demoVideoUrl || '').slice(0, FIRESTORE_MAX_URL_LENGTH),
     demoVideoPosterUrl: String(input.demoVideoPosterUrl || '').slice(0, FIRESTORE_MAX_URL_LENGTH),
     demoVideoFileName: String(input.demoVideoFileName || '').slice(0, 260),

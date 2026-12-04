@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,11 +26,27 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const [loading, setLoading] = useState(!product);
   const [error, setError] = useState<string | null>(null);
   const [mediaTab, setMediaTab] = useState<'image' | 'video'>('image');
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+
+  const galleryImages = useMemo(() => {
+    const raw = [product?.imageUrl, ...(product?.imageUrls || [])]
+      .map((u) => (u || '').trim())
+      .filter(Boolean);
+    return Array.from(new Set(raw));
+  }, [product?.imageUrl, product?.imageUrls]);
+
+  const activeImageUrl = galleryImages[activeImageIndex] || product?.imageUrl || '';
+
+  useEffect(() => {
+    setActiveImageIndex(0);
+  }, [product?.id, product?.imageUrl]);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [product?.imageUrl]);
+    setImgLoaded(false);
+  }, [activeImageUrl]);
 
   useEffect(() => {
     const found = products.find((p) => p.slug === slug);
@@ -95,7 +111,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
   const discountPct = product.effectiveDiscount ?? product.discountPercentage;
   const hasDiscount = discountPct > 0 && dual.effectiveInr < dual.originalInr;
   const quickWaUrl = buildQuickWhatsAppUrl(settings.whatsappNumber, product, settings.usdToInrRate);
-  const videoPoster = product.demoVideoPosterUrl || product.imageUrl;
+  const videoPoster = product.demoVideoPosterUrl || product.thumbnailUrl || product.imageUrl;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -126,19 +142,61 @@ export function ProductDetailPage({ slug }: { slug: string }) {
                   showFullscreen={true}
                   className="aspect-[16/9] w-full rounded-xl"
                 />
-              ) : !imgFailed && product.imageUrl ? (
-                <img
-                  src={resolveAssetUrl(product.imageUrl)}
-                  alt={product.title}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
-                  className="aspect-[16/9] w-full rounded-xl object-cover"
-                />
+              ) : !imgFailed && activeImageUrl ? (
+                <div className="relative aspect-[16/9] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
+                  {!imgLoaded && (
+                    <div className="absolute inset-0 animate-pulse bg-slate-200 dark:bg-slate-800" />
+                  )}
+                  <img
+                    src={resolveAssetUrl(activeImageUrl)}
+                    alt={`${product.title} view ${activeImageIndex + 1}`}
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onLoad={() => setImgLoaded(true)}
+                    onError={() => setImgFailed(true)}
+                    className={`h-full w-full rounded-xl object-cover transition-opacity duration-200 ${
+                      imgLoaded ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                </div>
               ) : (
                 <div className="flex aspect-[16/9] w-full items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB]/10 via-[#06B6D4]/10 to-[#7C3AED]/10 p-6 text-center">
                   <span className="font-display text-lg font-semibold text-[#172554] dark:text-slate-100">
                     {product.title}
                   </span>
+                </div>
+              )}
+
+              {galleryImages.length > 1 && (
+                <div className="mt-2.5 flex items-center gap-2 overflow-x-auto pb-1">
+                  {galleryImages.map((imgUrl, idx) => {
+                    const selected = mediaTab === 'image' && activeImageIndex === idx;
+                    return (
+                      <button
+                        key={`${imgUrl}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setMediaTab('image');
+                          setActiveImageIndex(idx);
+                        }}
+                        aria-label={`View gallery image ${idx + 1}`}
+                        className={`relative h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
+                          selected
+                            ? 'border-[#2563EB] ring-2 ring-[#2563EB]/25 dark:border-[#38BDF8]'
+                            : 'border-slate-200 opacity-75 hover:opacity-100 dark:border-slate-700'
+                        }`}
+                      >
+                        <img
+                          src={resolveAssetUrl(imgUrl)}
+                          alt={`${product.title} thumbnail ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

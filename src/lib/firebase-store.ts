@@ -507,6 +507,14 @@ export const DEFAULT_SEED_BANNERS: Banner[] = [
     imageUrl: '/src/assets/images/promo_monthly_offer_1796212538649.jpg',
     tabletImageUrl: '',
     mobileImageUrl: '',
+    mediaType: 'image',
+    mediaUrl: '/src/assets/images/promo_monthly_offer_1796212538649.jpg',
+    mobileMediaUrl: '',
+    posterUrl: '',
+    autoplay: true,
+    muted: true,
+    loop: true,
+    displayOrder: 1,
     buttonText: 'Claim Monthly Offer',
     buttonLink: '/products',
     displayDuration: 6,
@@ -697,14 +705,34 @@ function mapDocToCategory(docId: string, data: DocumentData): CategoryRecord & {
   };
 }
 
-function mapDocToBanner(docId: string, data: DocumentData): Banner & { firestoreId: string } {
+export function mapDocToBanner(docId: string, data: DocumentData): Banner & { firestoreId: string } {
+  const numericId = Number(data.numericId) || hashDocId(docId);
+  const mediaType: 'image' | 'video' = data.mediaType === 'video' ? 'video' : 'image';
+  const imageUrl = String(data.imageUrl || '');
+  const mobileImageUrl = String(data.mobileImageUrl || '');
+  const mediaUrl = String(data.mediaUrl || '').trim() || (mediaType === 'image' ? imageUrl : '');
+  const mobileMediaUrl =
+    String(data.mobileMediaUrl || '').trim() || (mediaType === 'image' ? mobileImageUrl : '');
+  const posterUrl = String(data.posterUrl || '').trim() || (mediaType === 'video' ? imageUrl : '');
+
   return {
-    id: Number(data.numericId) || hashDocId(docId),
+    id: numericId,
     title: String(data.title || 'Banner'),
     subtitle: String(data.subtitle || ''),
-    imageUrl: String(data.imageUrl || ''),
+    imageUrl,
     tabletImageUrl: String(data.tabletImageUrl || ''),
-    mobileImageUrl: String(data.mobileImageUrl || ''),
+    mobileImageUrl,
+    mediaType,
+    mediaUrl,
+    mobileMediaUrl,
+    posterUrl,
+    autoplay: data.autoplay !== undefined ? Boolean(data.autoplay) : true,
+    muted: data.muted !== undefined ? Boolean(data.muted) : true,
+    loop: data.loop !== undefined ? Boolean(data.loop) : true,
+    displayOrder:
+      typeof data.displayOrder === 'number' && Number.isFinite(data.displayOrder)
+        ? data.displayOrder
+        : numericId,
     buttonText: String(data.buttonText || 'Explore'),
     buttonLink: String(data.buttonLink || '/products'),
     displayDuration: Math.max(1, Math.min(60, Number(data.displayDuration) || 5)),
@@ -926,7 +954,9 @@ export async function fetchStorefrontFromFirestore(): Promise<{
 
   const bannersList =
     bannersRes.status === 'fulfilled' && !bannersRes.value.empty
-      ? bannersRes.value.docs.map((d) => mapDocToBanner(d.id, d.data())).sort((a, b) => a.id - b.id)
+      ? bannersRes.value.docs
+          .map((d) => mapDocToBanner(d.id, d.data()))
+          .sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id)
       : DEFAULT_SEED_BANNERS;
 
   const productsWithOffers = applyEffectiveOffersToProducts(
@@ -1005,6 +1035,14 @@ export async function bootstrapInitialStorefrontToFirestore(): Promise<void> {
         imageUrl: banner.imageUrl.slice(0, 1500),
         tabletImageUrl: (banner.tabletImageUrl || '').slice(0, 1500),
         mobileImageUrl: (banner.mobileImageUrl || '').slice(0, 1500),
+        mediaType: banner.mediaType === 'video' ? 'video' : 'image',
+        mediaUrl: (banner.mediaUrl || banner.imageUrl || '').slice(0, 1500),
+        mobileMediaUrl: (banner.mobileMediaUrl || banner.mobileImageUrl || '').slice(0, 1500),
+        posterUrl: (banner.posterUrl || '').slice(0, 1500),
+        autoplay: banner.autoplay !== false,
+        muted: banner.muted !== false,
+        loop: banner.loop !== false,
+        displayOrder: banner.displayOrder ?? banner.id,
         buttonText: banner.buttonText.slice(0, 80),
         buttonLink: banner.buttonLink.slice(0, 500),
         displayDuration: Math.max(1, Math.min(60, banner.displayDuration || 6)),
@@ -1390,7 +1428,9 @@ export async function fetchAdminBannersFromFirestore(): Promise<
   const path = 'banners';
   try {
     const snap = await getDocs(collection(firestoreDb, path));
-    return snap.docs.map((d) => mapDocToBanner(d.id, d.data())).sort((a, b) => a.id - b.id);
+    return snap.docs
+      .map((d) => mapDocToBanner(d.id, d.data()))
+      .sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1413,12 +1453,37 @@ export async function saveBannerToFirestore(
     handleFirestoreError(err, OperationType.GET, docPath);
   });
 
+  const mediaType: 'image' | 'video' = input.mediaType === 'video' ? 'video' : 'image';
+  const rawPoster = String(input.posterUrl || '').trim().slice(0, 1500);
+  const rawImage = String(input.imageUrl || '').trim().slice(0, 1500);
+  const rawMedia = String(input.mediaUrl || '').trim().slice(0, 1500);
+  const rawMobileImage = String(input.mobileImageUrl || '').trim().slice(0, 1500);
+  const rawMobileMedia = String(input.mobileMediaUrl || '').trim().slice(0, 1500);
+
+  const resolvedImageUrl =
+    mediaType === 'video' ? rawPoster || rawImage : rawImage || rawMedia;
+  const resolvedMediaUrl = mediaType === 'video' ? rawMedia : resolvedImageUrl;
+  const resolvedMobileImageUrl = mediaType === 'image' ? rawMobileImage || rawMobileMedia : rawMobileImage;
+  const resolvedMobileMediaUrl =
+    mediaType === 'video' ? rawMobileMedia : resolvedMobileImageUrl;
+
   const fields = {
     title: String(input.title || '').trim().slice(0, 160),
     subtitle: String(input.subtitle || '').trim().slice(0, 500),
-    imageUrl: String(input.imageUrl || '').trim().slice(0, 1500),
+    imageUrl: resolvedImageUrl,
     tabletImageUrl: String(input.tabletImageUrl || '').trim().slice(0, 1500),
-    mobileImageUrl: String(input.mobileImageUrl || '').trim().slice(0, 1500),
+    mobileImageUrl: resolvedMobileImageUrl,
+    mediaType,
+    mediaUrl: resolvedMediaUrl,
+    mobileMediaUrl: resolvedMobileMediaUrl,
+    posterUrl: rawPoster,
+    autoplay: input.autoplay !== undefined ? Boolean(input.autoplay) : true,
+    muted: input.muted !== undefined ? Boolean(input.muted) : true,
+    loop: input.loop !== undefined ? Boolean(input.loop) : true,
+    displayOrder: Math.max(
+      0,
+      Math.min(10000, Math.round(Number(input.displayOrder ?? 1) || 0))
+    ),
     buttonText: String(input.buttonText || 'Explore').trim().slice(0, 80),
     buttonLink: String(input.buttonLink || '/products').trim().slice(0, 500),
     displayDuration: Math.max(1, Math.min(60, Math.round(Number(input.displayDuration) || 5))),
@@ -1797,6 +1862,7 @@ export async function computeAdminDashboardStatsFromFirestore(
         price: p.discountedPrice,
         priceUsd: p.discountedPriceUsd ?? convertInrToUsd(p.discountedPrice, rate),
         imageUrl: p.imageUrl,
+        thumbnailUrl: p.thumbnailUrl || p.imageUrl,
         orderCount: agg.count,
         revenue: agg.rev,
         isFeatured: p.isFeatured,

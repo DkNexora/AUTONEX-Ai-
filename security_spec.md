@@ -9,7 +9,8 @@
 3. **Public Storefront Catalog & Settings (`/settings/site`, `/categories`, `/products`, `/banners`, `/offers`)**:
    - Storefront settings (`/settings/site`) are readable by `get` only (`list: if false`), writable only by verified `isAdmin()`.
    - Catalog entities (`categories`, `products`, `banners`, `offers`) expose ONLY active items (`isActive == true`) to public `get`/`list`; drafts/inactive items require admin verification.
-   - Every create/update enforces exact `hasAll` + `hasOnly` key allowlists, bounded lengths, immutable `createdAt`/`numericId`, and server `request.time`.
+   - Every create/update enforces exact `hasAll` + `hasOnly` key allowlists, bounded lengths (including `imageUrls` <= 10 URLs, `thumbnailUrl` <= 1500 chars, banner media/poster fields <= 1500 chars), immutable `createdAt`/`numericId`, and server `request.time`.
+   - Firebase Storage (`storage.rules`) enforces public reads and verified-admin-only writes/deletes across `/banners/`, `/products/`, `/products/thumbnails/`, `/products/videos/`, `/categories/`, `/promotions/`, and `/site/` with MIME (`image/webp|avif|jpeg|png`, `video/mp4`) and size limits (10 MB images, 100 MB MP4 videos).
 4. **Customer Profile PII Isolation (`/users/{uid}`)**:
    - Customers can `get`, `create`, and `update` ONLY their own `/users/{uid}` document (`request.auth.uid == uid`).
    - On creation, `role` MUST equal `'customer'` and `isBlocked` MUST equal `false`.

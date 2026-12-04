@@ -1,30 +1,39 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Edit3, Plus, Trash2, Upload, X } from 'lucide-react';
+import { Edit3, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { AdminMediaField, useDeferredMediaCleanup } from '../../components/admin/AdminMediaField.tsx';
 import {
   deleteCategoryFromFirestore,
   fetchAdminCategoriesFromFirestore,
   saveCategoryToFirestore,
 } from '../../lib/firebase-store.ts';
 import {
+  IMAGE_OPTIMIZATION_PRESETS,
   deleteFirebaseStorageMediaByUrl,
-  uploadMediaWithProgress,
-  validateImageFileBeforeUpload,
 } from '../../lib/media-upload.ts';
 import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { CategoryRecord } from '../../types.ts';
+
+const DEFAULT_CAT_IMG = '/src/assets/images/cat_n8n_workflows_1796212536522.jpg';
 
 const EMPTY_CAT = {
   name: '',
   slug: '',
   description: '',
-  imageUrl: '/src/assets/images/cat_n8n_workflows_1796212536522.jpg',
+  imageUrl: DEFAULT_CAT_IMG,
   displayOrder: 0,
   isActive: true,
 };
 
 export function AdminCategoriesTab() {
   const { refreshStorefront, notify } = useApp();
+  const {
+    initPersisted,
+    trackSessionUpload,
+    handleReplacedUrl,
+    commitSavedUrls,
+    discardSessionUploads,
+  } = useDeferredMediaCleanup();
 
   const [items, setItems] = useState<Array<CategoryRecord & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
@@ -33,7 +42,7 @@ export function AdminCategoriesTab() {
   const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_CAT);
   const [saving, setSaving] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const loadCategories = useCallback(async () => {
     setLoading(true);
@@ -51,35 +60,15 @@ export function AdminCategoriesTab() {
     loadCategories();
   }, [loadCategories]);
 
-  const handleUpload = async (file: File) => {
-    const err = validateImageFileBeforeUpload(file, false);
-    if (err) {
-      notify(err, 'error');
-      return;
-    }
-    setUploadProgress(0);
-    try {
-      const result = await uploadMediaWithProgress({
-        file,
-        kind: 'image',
-        folder: 'categories',
-        onProgress: (pct) => setUploadProgress(pct),
-      });
-      if (form.imageUrl && form.imageUrl !== result.url) {
-        await deleteFirebaseStorageMediaByUrl(form.imageUrl);
-      }
-      setForm((p) => ({ ...p, imageUrl: result.url }));
-      notify('Category image uploaded.', 'success');
-    } catch (uploadErr: unknown) {
-      notify(uploadErr instanceof Error ? uploadErr.message : 'Upload failed.', 'error');
-    } finally {
-      setUploadProgress(null);
-    }
+  const closeFormAndCleanup = async () => {
+    await discardSessionUploads();
+    setShowForm(false);
   };
 
   const openNew = () => {
     setEditingId(null);
     setEditingFirestoreId(null);
+    initPersisted([]);
     setForm({ ...EMPTY_CAT, displayOrder: items.length + 1 });
     setShowForm(true);
   };
@@ -87,6 +76,7 @@ export function AdminCategoriesTab() {
   const openEdit = (c: CategoryRecord & { firestoreId?: string }) => {
     setEditingId(c.id);
     setEditingFirestoreId(c.firestoreId || c.slug);
+    initPersisted([c.imageUrl]);
     setForm({
       name: c.name,
       slug: c.slug,
@@ -100,7 +90,7 @@ export function AdminCategoriesTab() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || uploadProgress !== null) return;
+    if (saving || uploadingImage) return;
     setSaving(true);
     try {
       await saveCategoryToFirestore({
@@ -108,6 +98,7 @@ export function AdminCategoriesTab() {
         id: editingId || undefined,
         firestoreId: editingFirestoreId || undefined,
       });
+      await commitSavedUrls([form.imageUrl]);
       notify(editingId ? 'Category updated.' : 'Category created.', 'success');
       setShowForm(false);
       setEditingId(null);
@@ -177,7 +168,9 @@ export function AdminCategoriesTab() {
             </h3>
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
             >
               <X className="h-4 w-4" />
@@ -220,41 +213,26 @@ export function AdminCategoriesTab() {
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                Image URL or Upload (WebP / AVIF / JPEG / PNG)
-              </label>
-              <div className="mt-1 flex gap-2">
-                <input
-                  type="text"
-                  value={form.imageUrl}
-                  onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-[#F4F7FF] px-3 py-2 text-xs font-semibold text-[#172554] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>{uploadProgress !== null ? `${uploadProgress}%` : 'Upload'}</span>
-                  <input
-                    type="file"
-                    accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                    disabled={uploadProgress !== null}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) handleUpload(f);
-                    }}
-                  />
-                </label>
-              </div>
-              {uploadProgress !== null && (
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#2563EB] transition-all"
-                    style={{ width: `${uploadProgress}%` }}
-                  />
-                </div>
-              )}
+            <div className="sm:col-span-2">
+              <AdminMediaField
+                label="Category Image (WebP / AVIF / JPEG / PNG)"
+                badge={IMAGE_OPTIMIZATION_PRESETS.category.label}
+                kind="image"
+                folder="categories"
+                optimizePreset="category"
+                value={form.imageUrl}
+                defaultResetValue={DEFAULT_CAT_IMG}
+                onChange={(nextUrl) => setForm((p) => ({ ...p, imageUrl: nextUrl }))}
+                onUploadingChange={setUploadingImage}
+                onUploaded={async (result, prevUrl) => {
+                  trackSessionUpload(result.url);
+                  if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                  notify('Category image uploaded.', 'success');
+                }}
+                onCleared={async (prevUrl) => {
+                  await handleReplacedUrl(prevUrl);
+                }}
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
@@ -271,17 +249,23 @@ export function AdminCategoriesTab() {
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving || uploadProgress !== null}
+              disabled={saving || uploadingImage}
               className="btn-gradient rounded-lg px-5 py-2 text-xs font-semibold disabled:opacity-60"
             >
-              {saving ? 'Saving...' : 'Save Category'}
+              {uploadingImage
+                ? 'Upload in progress...'
+                : saving
+                  ? 'Saving...'
+                  : 'Save Category'}
             </button>
           </div>
         </form>

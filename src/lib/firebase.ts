@@ -10,7 +10,7 @@ import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const AUTONEX_WEB_APP_ID =
-  import.meta.env.VITE_FIREBASE_APP_ID || '1:381626307303:web:86a7630a71f66e8425c842';
+  import.meta.env?.VITE_FIREBASE_APP_ID || '1:381626307303:web:86a7630a71f66e8425c842';
 
 const resolvedFirebaseConfig = {
   apiKey: firebaseConfig.apiKey,
@@ -45,7 +45,8 @@ try {
       : getFirestore(appInstance);
 
     if (resolvedFirebaseConfig.storageBucket) {
-      storageInstance = getStorage(appInstance);
+      const cleanBucket = resolvedFirebaseConfig.storageBucket.replace(/^gs:\/\//i, '').trim();
+      storageInstance = getStorage(appInstance, `gs://${cleanBucket}`);
     }
   }
 } catch (err) {

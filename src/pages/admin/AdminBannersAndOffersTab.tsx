@@ -2,15 +2,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Edit3,
-  Monitor,
+  Film,
+  Image as ImageIcon,
   Plus,
-  Smartphone,
-  Tablet,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { MediaVideoPlayer } from '../../components/MediaVideoPlayer.tsx';
+import { AdminMediaField, useDeferredMediaCleanup } from '../../components/admin/AdminMediaField.tsx';
 import {
   deleteBannerFromFirestore,
   deleteOfferFromFirestore,
@@ -21,11 +21,8 @@ import {
 } from '../../lib/firebase-store.ts';
 import {
   BANNER_SPECS,
-  checkRecommendedDimensions,
+  VIDEO_SPECS,
   deleteFirebaseStorageMediaByUrl,
-  inspectImageFile,
-  uploadMediaWithProgress,
-  validateImageFileBeforeUpload,
 } from '../../lib/media-upload.ts';
 import { resolveAssetUrl } from '../../lib/assetUrl.ts';
 import type { Banner, MonthlyOffer } from '../../types.ts';
@@ -43,12 +40,22 @@ const MOBILE_PRESETS = [
   { value: 'mobile_full', spec: BANNER_SPECS.mobile_full },
 ] as const;
 
+const DEFAULT_PROMO_IMG = '/src/assets/images/promo_monthly_offer_1796212538649.jpg';
+
 const EMPTY_BANNER_FORM = {
   title: '',
   subtitle: '',
-  imageUrl: '/src/assets/images/promo_monthly_offer_1796212538649.jpg',
+  imageUrl: DEFAULT_PROMO_IMG,
   tabletImageUrl: '',
   mobileImageUrl: '',
+  mediaType: 'image' as 'image' | 'video',
+  mediaUrl: '',
+  mobileMediaUrl: '',
+  posterUrl: '',
+  autoplay: true,
+  muted: true,
+  loop: true,
+  displayOrder: 0,
   buttonText: 'Explore Offers',
   buttonLink: '/products',
   displayDuration: 6,
@@ -60,6 +67,13 @@ const EMPTY_BANNER_FORM = {
 
 export function AdminBannersTab() {
   const { refreshStorefront, notify } = useApp();
+  const {
+    initPersisted,
+    trackSessionUpload,
+    handleReplacedUrl,
+    commitSavedUrls,
+    discardSessionUploads,
+  } = useDeferredMediaCleanup();
 
   const [banners, setBanners] = useState<Array<Banner & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
@@ -68,12 +82,14 @@ export function AdminBannersTab() {
   const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
   const [mobileSpecKey, setMobileSpecKey] = useState<'mobile' | 'mobile_full'>('mobile');
   const [previewViewport, setPreviewViewport] = useState<BannerSlot>('desktop');
-  const [progress, setProgress] = useState<Record<BannerSlot, number | null>>({
-    desktop: null,
-    tablet: null,
-    mobile: null,
+  const [uploadingFlags, setUploadingFlags] = useState({
+    desktop: false,
+    tablet: false,
+    mobile: false,
+    videoDesktop: false,
+    videoMobile: false,
+    poster: false,
   });
-  const [dimWarnings, setDimWarnings] = useState<Partial<Record<BannerSlot, string>>>({});
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(EMPTY_BANNER_FORM);
@@ -83,8 +99,7 @@ export function AdminBannersTab() {
   const activeMobileSpec =
     MOBILE_PRESETS.find((p) => p.value === mobileSpecKey)?.spec || BANNER_SPECS.mobile;
 
-  const anyUploading =
-    progress.desktop !== null || progress.tablet !== null || progress.mobile !== null;
+  const anyUploading = Object.values(uploadingFlags).some(Boolean);
 
   const loadBanners = useCallback(async () => {
     setLoading(true);
@@ -102,94 +117,16 @@ export function AdminBannersTab() {
     loadBanners();
   }, [loadBanners]);
 
-  const cleanupUnsavedUpload = async (url: string) => {
-    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
-    await deleteFirebaseStorageMediaByUrl(url);
-  };
-
-  const handleUpload = async (file: File, slot: BannerSlot) => {
-    setBannerError(null);
-    const err = validateImageFileBeforeUpload(file, false);
-    if (err) {
-      setBannerError(err);
-      notify(err, 'error');
-      return;
-    }
-
-    const spec =
-      slot === 'desktop'
-        ? activeDesktopSpec
-        : slot === 'tablet'
-          ? BANNER_SPECS.tablet
-          : activeMobileSpec;
-
-    const inspected = await inspectImageFile(file);
-    const warn = checkRecommendedDimensions(
-      inspected.width,
-      inspected.height,
-      spec.width,
-      spec.height,
-      spec.label
-    );
-    setDimWarnings((prev) => ({ ...prev, [slot]: warn || undefined }));
-
-    setProgress((prev) => ({ ...prev, [slot]: 0 }));
-    try {
-      const result = await uploadMediaWithProgress({
-        file,
-        kind: 'image',
-        folder: 'banners',
-        onProgress: (pct) => setProgress((prev) => ({ ...prev, [slot]: pct })),
-      });
-
-      const oldUrl =
-        slot === 'desktop'
-          ? form.imageUrl
-          : slot === 'tablet'
-            ? form.tabletImageUrl
-            : form.mobileImageUrl;
-      if (oldUrl && oldUrl !== result.url) {
-        await cleanupUnsavedUpload(oldUrl);
-      }
-
-      if (slot === 'desktop') setForm((p) => ({ ...p, imageUrl: result.url }));
-      else if (slot === 'tablet') setForm((p) => ({ ...p, tabletImageUrl: result.url }));
-      else setForm((p) => ({ ...p, mobileImageUrl: result.url }));
-
-      notify(`${spec.label} image uploaded. Save banner to apply.`, 'success');
-    } catch (uploadErr: unknown) {
-      const msg = uploadErr instanceof Error ? uploadErr.message : 'Upload failed.';
-      setBannerError(msg);
-      notify(msg, 'error');
-    } finally {
-      setProgress((prev) => ({ ...prev, [slot]: null }));
-    }
-  };
-
-  const clearSlot = async (slot: BannerSlot) => {
-    if (slot === 'desktop') {
-      await cleanupUnsavedUpload(form.imageUrl);
-      setForm((p) => ({
-        ...p,
-        imageUrl: '/src/assets/images/promo_monthly_offer_1796212538649.jpg',
-      }));
-      setDimWarnings((p) => ({ ...p, desktop: undefined }));
-    } else if (slot === 'tablet') {
-      await cleanupUnsavedUpload(form.tabletImageUrl);
-      setForm((p) => ({ ...p, tabletImageUrl: '' }));
-      setDimWarnings((p) => ({ ...p, tablet: undefined }));
-    } else {
-      await cleanupUnsavedUpload(form.mobileImageUrl);
-      setForm((p) => ({ ...p, mobileImageUrl: '' }));
-      setDimWarnings((p) => ({ ...p, mobile: undefined }));
-    }
+  const closeFormAndCleanup = async () => {
+    await discardSessionUploads();
+    setShowForm(false);
   };
 
   const openNew = () => {
     setEditingId(null);
     setEditingFirestoreId(null);
-    setForm(EMPTY_BANNER_FORM);
-    setDimWarnings({});
+    initPersisted([]);
+    setForm({ ...EMPTY_BANNER_FORM, displayOrder: banners.length + 1 });
     setBannerError(null);
     setShowForm(true);
   };
@@ -197,14 +134,29 @@ export function AdminBannersTab() {
   const openEdit = (b: Banner & { firestoreId?: string }) => {
     setEditingId(b.id);
     setEditingFirestoreId(b.firestoreId || `banner-${b.id}`);
-    setDimWarnings({});
     setBannerError(null);
+    initPersisted([
+      b.imageUrl,
+      b.tabletImageUrl,
+      b.mobileImageUrl,
+      b.mediaUrl,
+      b.mobileMediaUrl,
+      b.posterUrl,
+    ]);
     setForm({
       title: b.title,
       subtitle: b.subtitle || '',
-      imageUrl: b.imageUrl,
+      imageUrl: b.imageUrl || DEFAULT_PROMO_IMG,
       tabletImageUrl: b.tabletImageUrl || '',
       mobileImageUrl: b.mobileImageUrl || '',
+      mediaType: b.mediaType === 'video' ? 'video' : 'image',
+      mediaUrl: b.mediaUrl || (b.mediaType === 'video' ? '' : b.imageUrl || ''),
+      mobileMediaUrl: b.mobileMediaUrl || '',
+      posterUrl: b.posterUrl || '',
+      autoplay: b.autoplay ?? true,
+      muted: b.muted ?? true,
+      loop: b.loop ?? true,
+      displayOrder: b.displayOrder ?? b.id,
       buttonText: b.buttonText || 'Explore Offers',
       buttonLink: b.buttonLink || '/products',
       displayDuration: b.displayDuration || 6,
@@ -222,11 +174,30 @@ export function AdminBannersTab() {
     setSaving(true);
     setBannerError(null);
     try {
+      const normalizedImageUrl =
+        form.mediaType === 'video'
+          ? form.posterUrl || form.imageUrl || DEFAULT_PROMO_IMG
+          : form.imageUrl || DEFAULT_PROMO_IMG;
+      const normalizedMediaUrl =
+        form.mediaType === 'video' ? form.mediaUrl.trim() : normalizedImageUrl;
+
       await saveBannerToFirestore({
         ...form,
+        imageUrl: normalizedImageUrl,
+        mediaUrl: normalizedMediaUrl,
         id: editingId || undefined,
         firestoreId: editingFirestoreId || undefined,
       });
+
+      await commitSavedUrls([
+        normalizedImageUrl,
+        form.tabletImageUrl,
+        form.mobileImageUrl,
+        normalizedMediaUrl,
+        form.mobileMediaUrl,
+        form.posterUrl,
+      ]);
+
       notify(editingId ? 'Banner updated.' : 'Banner created.', 'success');
       setShowForm(false);
       setEditingId(null);
@@ -258,11 +229,14 @@ export function AdminBannersTab() {
   const handleDelete = async (b: Banner & { firestoreId?: string }) => {
     try {
       await deleteBannerFromFirestore(b.firestoreId || `banner-${b.id}`);
-      await Promise.allSettled([
-        deleteFirebaseStorageMediaByUrl(b.imageUrl),
-        deleteFirebaseStorageMediaByUrl(b.tabletImageUrl || ''),
-        deleteFirebaseStorageMediaByUrl(b.mobileImageUrl || ''),
-      ]);
+      const urls = Array.from(
+        new Set(
+          [b.imageUrl, b.tabletImageUrl, b.mobileImageUrl, b.mediaUrl, b.mobileMediaUrl, b.posterUrl]
+            .map((u) => (u || '').trim())
+            .filter(Boolean)
+        )
+      );
+      await Promise.allSettled(urls.map((u) => deleteFirebaseStorageMediaByUrl(u)));
       notify('Banner deleted.', 'info');
       await Promise.all([loadBanners(), refreshStorefront()]);
     } catch (err: unknown) {
@@ -327,7 +301,9 @@ export function AdminBannersTab() {
             </h3>
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
             >
               <X className="h-4 w-4" />
@@ -341,8 +317,41 @@ export function AdminBannersTab() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div>
+          {/* Media Format Switch: Image Banner vs Video Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-[#F4F7FF]/60 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="text-xs font-semibold text-[#172554] dark:text-slate-100">
+              Banner Media Type
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setForm((p) => ({ ...p, mediaType: 'image' }))}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                  form.mediaType === 'image'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>Image Banner</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setForm((p) => ({ ...p, mediaType: 'video' }))}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                  form.mediaType === 'video'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Film className="h-3.5 w-3.5" />
+                <span>Video Banner (MP4)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="lg:col-span-2">
               <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
                 Banner Title *
               </label>
@@ -385,202 +394,216 @@ export function AdminBannersTab() {
             </div>
           </div>
 
-          {/* Three Responsive Banner Upload Slots */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {/* Desktop Banner Image */}
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                  <Monitor className="h-3.5 w-3.5 text-[#2563EB] dark:text-blue-400" />
-                  <span>{activeDesktopSpec.label}</span>
-                </span>
-                <span className="rounded bg-blue-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E40AF] dark:bg-blue-950 dark:text-blue-300">
-                  {activeDesktopSpec.dimensions}
-                </span>
-              </div>
-              <input
-                type="text"
+          {form.mediaType === 'image' ? (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              <AdminMediaField
+                label={activeDesktopSpec.label}
+                badge={activeDesktopSpec.dimensions}
+                kind="image"
+                folder="banners"
+                optimizePreset="bannerDesktop"
                 value={form.imageUrl}
-                onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                placeholder="/uploads/... or https://..."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                defaultResetValue={DEFAULT_PROMO_IMG}
+                onChange={(nextUrl) =>
+                  setForm((p) => ({ ...p, imageUrl: nextUrl, mediaUrl: nextUrl }))
+                }
+                onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, desktop: up }))}
+                onUploaded={async (result, prevUrl) => {
+                  trackSessionUpload(result.url);
+                  if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                  notify(`${activeDesktopSpec.label} uploaded.`, 'success');
+                }}
+                onCleared={async (prevUrl) => {
+                  await handleReplacedUrl(prevUrl);
+                }}
+                specTarget={{
+                  width: activeDesktopSpec.width,
+                  height: activeDesktopSpec.height,
+                  label: activeDesktopSpec.label,
+                }}
               />
-              <div className="flex items-center gap-2">
-                <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>
-                    {progress.desktop !== null ? `${progress.desktop}%` : 'Upload Desktop'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                    disabled={progress.desktop !== null}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) handleUpload(f, 'desktop');
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => clearSlot('desktop')}
-                  title="Reset desktop image"
-                  className="rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {progress.desktop !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#2563EB] transition-all"
-                    style={{ width: `${progress.desktop}%` }}
-                  />
-                </div>
-              )}
-              {dimWarnings.desktop && (
-                <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                  {dimWarnings.desktop}
-                </div>
-              )}
-            </div>
 
-            {/* Tablet Banner Image */}
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                  <Tablet className="h-3.5 w-3.5 text-[#7C3AED] dark:text-violet-400" />
-                  <span>{BANNER_SPECS.tablet.label}</span>
-                </span>
-                <span className="rounded bg-violet-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#5B21B6] dark:bg-violet-950 dark:text-violet-300">
-                  {BANNER_SPECS.tablet.dimensions}
-                </span>
-              </div>
-              <input
-                type="text"
+              <AdminMediaField
+                label={BANNER_SPECS.tablet.label}
+                badge={BANNER_SPECS.tablet.dimensions}
+                kind="image"
+                folder="banners"
+                optimizePreset="bannerTablet"
                 value={form.tabletImageUrl}
-                onChange={(e) => setForm({ ...form, tabletImageUrl: e.target.value })}
+                onChange={(nextUrl) => setForm((p) => ({ ...p, tabletImageUrl: nextUrl }))}
+                onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, tablet: up }))}
+                onUploaded={async (result, prevUrl) => {
+                  trackSessionUpload(result.url);
+                  if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                  notify('Tablet banner uploaded.', 'success');
+                }}
+                onCleared={async (prevUrl) => {
+                  await handleReplacedUrl(prevUrl);
+                }}
+                specTarget={{
+                  width: BANNER_SPECS.tablet.width,
+                  height: BANNER_SPECS.tablet.height,
+                  label: BANNER_SPECS.tablet.label,
+                }}
                 placeholder="Optional tablet image URL"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               />
-              <div className="flex items-center gap-2">
-                <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>
-                    {progress.tablet !== null ? `${progress.tablet}%` : 'Upload Tablet'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                    disabled={progress.tablet !== null}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) handleUpload(f, 'tablet');
-                    }}
-                  />
-                </label>
-                {form.tabletImageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => clearSlot('tablet')}
-                    title="Clear tablet image"
-                    className="rounded-lg border border-red-200 bg-red-50 p-2 text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              {progress.tablet !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-[#7C3AED] transition-all"
-                    style={{ width: `${progress.tablet}%` }}
-                  />
-                </div>
-              )}
-              {dimWarnings.tablet && (
-                <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                  {dimWarnings.tablet}
-                </div>
-              )}
-            </div>
 
-            {/* Mobile Banner Image */}
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-[#F4F7FF]/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#172554] dark:text-slate-100">
-                  <Smartphone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>{activeMobileSpec.label}</span>
-                </span>
-                <select
-                  value={mobileSpecKey}
-                  onChange={(e) =>
-                    setMobileSpecKey(e.target.value as 'mobile' | 'mobile_full')
-                  }
-                  className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950 dark:text-emerald-300"
-                >
-                  {MOBILE_PRESETS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.spec.dimensions}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <input
-                type="text"
-                value={form.mobileImageUrl}
-                onChange={(e) => setForm({ ...form, mobileImageUrl: e.target.value })}
-                placeholder="Optional mobile image URL"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#172554] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              <div className="flex items-center gap-2">
-                <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>
-                    {progress.mobile !== null ? `${progress.mobile}%` : 'Upload Mobile'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/webp,image/avif,image/jpeg,image/png,.webp,.avif,.jpg,.jpeg,.png"
-                    disabled={progress.mobile !== null}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) handleUpload(f, 'mobile');
-                    }}
-                  />
-                </label>
-                {form.mobileImageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => clearSlot('mobile')}
-                    title="Clear mobile image"
-                    className="rounded-lg border border-red-200 bg-red-50 p-2 text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300"
+              <div className="space-y-2">
+                <div className="flex items-center justify-end">
+                  <select
+                    value={mobileSpecKey}
+                    onChange={(e) =>
+                      setMobileSpecKey(e.target.value as 'mobile' | 'mobile_full')
+                    }
+                    className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950 dark:text-emerald-300"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                    {MOBILE_PRESETS.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        Mobile Spec: {m.spec.dimensions}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <AdminMediaField
+                  label={activeMobileSpec.label}
+                  badge={activeMobileSpec.dimensions}
+                  kind="image"
+                  folder="banners"
+                  optimizePreset="bannerMobile"
+                  value={form.mobileImageUrl}
+                  onChange={(nextUrl) => setForm((p) => ({ ...p, mobileImageUrl: nextUrl }))}
+                  onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, mobile: up }))}
+                  onUploaded={async (result, prevUrl) => {
+                    trackSessionUpload(result.url);
+                    if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                    notify('Mobile banner uploaded.', 'success');
+                  }}
+                  onCleared={async (prevUrl) => {
+                    await handleReplacedUrl(prevUrl);
+                  }}
+                  specTarget={{
+                    width: activeMobileSpec.width,
+                    height: activeMobileSpec.height,
+                    label: activeMobileSpec.label,
+                  }}
+                  placeholder="Optional mobile image URL"
+                />
               </div>
-              {progress.mobile !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className="h-full bg-emerald-600 transition-all"
-                    style={{ width: `${progress.mobile}%` }}
-                  />
-                </div>
-              )}
-              {dimWarnings.mobile && (
-                <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                  {dimWarnings.mobile}
-                </div>
-              )}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <AdminMediaField
+                  label="Desktop Banner Video (MP4)"
+                  badge={VIDEO_SPECS.homepage_video.dimensions}
+                  kind="video"
+                  folder="banners"
+                  value={form.mediaUrl}
+                  onChange={(nextUrl) => setForm((p) => ({ ...p, mediaUrl: nextUrl }))}
+                  onUploadingChange={(up) =>
+                    setUploadingFlags((p) => ({ ...p, videoDesktop: up }))
+                  }
+                  onUploaded={async (result, prevUrl) => {
+                    trackSessionUpload(result.url);
+                    if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                    notify('Banner video uploaded.', 'success');
+                  }}
+                  onCleared={async (prevUrl) => {
+                    await handleReplacedUrl(prevUrl);
+                  }}
+                  specTarget={{
+                    width: VIDEO_SPECS.homepage_video.width,
+                    height: VIDEO_SPECS.homepage_video.height,
+                    label: VIDEO_SPECS.homepage_video.label,
+                  }}
+                />
+
+                <AdminMediaField
+                  label="Mobile Banner Video (Optional MP4)"
+                  badge={VIDEO_SPECS.mobile_video.dimensions}
+                  kind="video"
+                  folder="banners"
+                  value={form.mobileMediaUrl}
+                  onChange={(nextUrl) => setForm((p) => ({ ...p, mobileMediaUrl: nextUrl }))}
+                  onUploadingChange={(up) =>
+                    setUploadingFlags((p) => ({ ...p, videoMobile: up }))
+                  }
+                  onUploaded={async (result, prevUrl) => {
+                    trackSessionUpload(result.url);
+                    if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                    notify('Mobile banner video uploaded.', 'success');
+                  }}
+                  onCleared={async (prevUrl) => {
+                    await handleReplacedUrl(prevUrl);
+                  }}
+                  specTarget={{
+                    width: VIDEO_SPECS.mobile_video.width,
+                    height: VIDEO_SPECS.mobile_video.height,
+                    label: VIDEO_SPECS.mobile_video.label,
+                  }}
+                  placeholder="Optional portrait MP4"
+                />
+
+                <AdminMediaField
+                  label="Fallback Video Poster Image"
+                  badge={VIDEO_SPECS.poster.dimensions}
+                  kind="image"
+                  folder="banners"
+                  optimizePreset="poster"
+                  value={form.posterUrl}
+                  onChange={(nextUrl) =>
+                    setForm((p) => ({
+                      ...p,
+                      posterUrl: nextUrl,
+                      imageUrl: nextUrl || p.imageUrl,
+                    }))
+                  }
+                  onUploadingChange={(up) => setUploadingFlags((p) => ({ ...p, poster: up }))}
+                  onUploaded={async (result, prevUrl) => {
+                    trackSessionUpload(result.url);
+                    if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                    notify('Banner poster image uploaded.', 'success');
+                  }}
+                  onCleared={async (prevUrl) => {
+                    await handleReplacedUrl(prevUrl);
+                  }}
+                  specTarget={{
+                    width: VIDEO_SPECS.poster.width,
+                    height: VIDEO_SPECS.poster.height,
+                    label: VIDEO_SPECS.poster.label,
+                  }}
+                  placeholder="Poster shown while buffering or if video fails"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-5 text-xs font-medium text-[#172554] dark:text-slate-200">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={form.autoplay}
+                    onChange={(e) => setForm({ ...form, autoplay: e.target.checked })}
+                  />
+                  <span>Autoplay</span>
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={form.muted}
+                    onChange={(e) => setForm({ ...form, muted: e.target.checked })}
+                  />
+                  <span>Muted</span>
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={form.loop}
+                    onChange={(e) => setForm({ ...form, loop: e.target.checked })}
+                  />
+                  <span>Loop</span>
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* Live Responsive Preview Before Saving */}
           <div className="rounded-xl border border-slate-200 bg-[#F4F7FF]/40 p-4 dark:border-slate-800 dark:bg-slate-950/60">
@@ -606,22 +629,60 @@ export function AdminBannersTab() {
               </div>
             </div>
             <div className="flex justify-center">
-              <img
-                src={resolveAssetUrl(previewImageSrc)}
-                alt="Banner preview"
-                referrerPolicy="no-referrer"
-                className={`rounded-lg border border-slate-200 object-cover dark:border-slate-700 ${
-                  previewViewport === 'mobile'
-                    ? 'aspect-[3/4] w-56'
-                    : previewViewport === 'tablet'
-                      ? 'aspect-[16/9] w-full max-w-lg'
-                      : 'aspect-[3/1] w-full'
-                }`}
-              />
+              {form.mediaType === 'video' ? (
+                <div
+                  className={`overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 ${
+                    previewViewport === 'mobile'
+                      ? 'aspect-[9/16] w-56'
+                      : previewViewport === 'tablet'
+                        ? 'aspect-[16/9] w-full max-w-lg'
+                        : 'aspect-[16/9] w-full max-w-2xl'
+                  }`}
+                >
+                  <MediaVideoPlayer
+                    videoUrl={
+                      previewViewport === 'mobile'
+                        ? form.mobileMediaUrl || form.mediaUrl
+                        : form.mediaUrl
+                    }
+                    posterUrl={form.posterUrl || form.imageUrl || DEFAULT_PROMO_IMG}
+                    alt={form.title || 'Banner video preview'}
+                    autoplay={form.autoplay}
+                    loop={form.loop}
+                    muted={form.muted}
+                    showFullscreen={true}
+                    className="h-full w-full"
+                  />
+                </div>
+              ) : (
+                <img
+                  src={resolveAssetUrl(previewImageSrc)}
+                  alt="Banner preview"
+                  referrerPolicy="no-referrer"
+                  className={`rounded-lg border border-slate-200 object-cover dark:border-slate-700 ${
+                    previewViewport === 'mobile'
+                      ? 'aspect-[3/4] w-56'
+                      : previewViewport === 'tablet'
+                        ? 'aspect-[16/9] w-full max-w-lg'
+                        : 'aspect-[3/1] w-full'
+                  }`}
+                />
+              )}
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
+                Display Order
+              </label>
+              <input
+                type="number"
+                value={form.displayOrder}
+                onChange={(e) => setForm({ ...form, displayOrder: Number(e.target.value) })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
                 Button Text
@@ -656,36 +717,36 @@ export function AdminBannersTab() {
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                  Start Date
-                </label>
-                <input
-                  type="date"
-                  value={form.startDate}
-                  onChange={(e) => setForm({ ...form, startDate: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                  End Date
-                </label>
-                <input
-                  type="date"
-                  value={form.endDate}
-                  onChange={(e) => setForm({ ...form, endDate: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
+                Start Date
+              </label>
+              <input
+                type="date"
+                value={form.startDate}
+                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
+                End Date
+              </label>
+              <input
+                type="date"
+                value={form.endDate}
+                onChange={(e) => setForm({ ...form, endDate: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
             </div>
           </div>
 
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void closeFormAndCleanup();
+              }}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
             >
               Cancel
@@ -722,12 +783,28 @@ export function AdminBannersTab() {
               key={b.id}
               className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
             >
-              <img
-                src={resolveAssetUrl(b.imageUrl)}
-                alt={b.title}
-                referrerPolicy="no-referrer"
-                className="aspect-[16/7] w-full bg-slate-100 object-cover dark:bg-slate-800"
-              />
+              {b.mediaType === 'video' && b.mediaUrl ? (
+                <MediaVideoPlayer
+                  videoUrl={b.mediaUrl}
+                  mobileVideoUrl={b.mobileMediaUrl}
+                  posterUrl={b.posterUrl || b.imageUrl || DEFAULT_PROMO_IMG}
+                  alt={b.title}
+                  autoplay={false}
+                  loop={b.loop ?? true}
+                  muted={true}
+                  lazy={true}
+                  className="aspect-[16/7] w-full"
+                />
+              ) : (
+                <img
+                  src={resolveAssetUrl(b.imageUrl)}
+                  alt={b.title}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="aspect-[16/7] w-full bg-slate-100 object-cover dark:bg-slate-800"
+                />
+              )}
               <div className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -736,14 +813,14 @@ export function AdminBannersTab() {
                     </h3>
                     <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] font-semibold">
                       <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[#2563EB] dark:bg-blue-950 dark:text-blue-300">
-                        Desktop
+                        {b.mediaType === 'video' ? 'Video MP4' : 'Desktop Image'}
                       </span>
                       {b.tabletImageUrl && (
                         <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[#7C3AED] dark:bg-violet-950 dark:text-violet-300">
                           Tablet
                         </span>
                       )}
-                      {b.mobileImageUrl && (
+                      {(b.mobileImageUrl || b.mobileMediaUrl) && (
                         <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                           Mobile
                         </span>
@@ -799,9 +876,19 @@ export function AdminBannersTab() {
 
 export function AdminOffersTab() {
   const { refreshStorefront, notify } = useApp();
+  const {
+    initPersisted,
+    trackSessionUpload,
+    handleReplacedUrl,
+    commitSavedUrls,
+    discardSessionUploads,
+  } = useDeferredMediaCleanup();
+
   const [offers, setOffers] = useState<Array<MonthlyOffer & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
   const nextMonth = new Date(Date.now() + 28 * 86400000).toISOString().slice(0, 10);
@@ -814,7 +901,7 @@ export function AdminOffersTab() {
     endDate: nextMonth,
     startTime: '00:00',
     endTime: '23:59',
-    bannerImageUrl: '/src/assets/images/promo_monthly_offer_1796212538649.jpg',
+    bannerImageUrl: DEFAULT_PROMO_IMG,
     targetCategory: 'all',
     isActive: true,
   });
@@ -837,13 +924,18 @@ export function AdminOffersTab() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploadingBanner) return;
+    setSaving(true);
     try {
       await saveOfferToFirestore(form);
+      await commitSavedUrls([form.bannerImageUrl]);
       notify('Monthly offer scheduled.', 'success');
       setShowForm(false);
       await Promise.all([loadOffers(), refreshStorefront()]);
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'Could not schedule offer.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -863,6 +955,9 @@ export function AdminOffersTab() {
   const deleteOffer = async (o: MonthlyOffer & { firestoreId?: string }) => {
     try {
       await deleteOfferFromFirestore(o.firestoreId || `offer-${o.id}`);
+      if (o.bannerImageUrl) {
+        await deleteFirebaseStorageMediaByUrl(o.bannerImageUrl);
+      }
       notify('Offer removed.', 'info');
       await Promise.all([loadOffers(), refreshStorefront()]);
     } catch (err: unknown) {
@@ -884,7 +979,15 @@ export function AdminOffersTab() {
         </div>
         <button
           type="button"
-          onClick={() => setShowForm(!showForm)}
+          onClick={() => {
+            if (showForm) {
+              void discardSessionUploads();
+              setShowForm(false);
+            } else {
+              initPersisted([]);
+              setShowForm(true);
+            }
+          }}
           className="btn-gradient inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold"
         >
           <Plus className="h-4 w-4" />
@@ -1000,18 +1103,55 @@ export function AdminOffersTab() {
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
+            <div className="lg:col-span-3">
+              <AdminMediaField
+                label="Promotional Offer Banner Image"
+                badge={BANNER_SPECS.promotional.dimensions}
+                kind="image"
+                folder="promotions"
+                optimizePreset="promotion"
+                value={form.bannerImageUrl}
+                defaultResetValue={DEFAULT_PROMO_IMG}
+                onChange={(nextUrl) => setForm((p) => ({ ...p, bannerImageUrl: nextUrl }))}
+                onUploadingChange={setUploadingBanner}
+                onUploaded={async (result, prevUrl) => {
+                  trackSessionUpload(result.url);
+                  if (prevUrl && prevUrl !== result.url) await handleReplacedUrl(prevUrl);
+                  notify('Promotional banner image uploaded.', 'success');
+                }}
+                onCleared={async (prevUrl) => {
+                  await handleReplacedUrl(prevUrl);
+                }}
+                specTarget={{
+                  width: BANNER_SPECS.promotional.width,
+                  height: BANNER_SPECS.promotional.height,
+                  label: BANNER_SPECS.promotional.label,
+                }}
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                void discardSessionUploads();
+                setShowForm(false);
+              }}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
             >
               Cancel
             </button>
-            <button type="submit" className="btn-gradient rounded-lg px-5 py-2 text-xs font-semibold">
-              Schedule Offer
+            <button
+              type="submit"
+              disabled={saving || uploadingBanner}
+              className="btn-gradient rounded-lg px-5 py-2 text-xs font-semibold disabled:opacity-60"
+            >
+              {uploadingBanner
+                ? 'Upload in progress...'
+                : saving
+                  ? 'Scheduling...'
+                  : 'Schedule Offer'}
             </button>
           </div>
         </form>
@@ -1032,21 +1172,33 @@ export function AdminOffersTab() {
               key={o.id}
               className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
             >
-              <div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">
-                    {o.discountPercentage}% OFF
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Target: {o.targetCategory}
-                  </span>
+              <div className="flex items-center gap-4">
+                {o.bannerImageUrl && (
+                  <img
+                    src={resolveAssetUrl(o.bannerImageUrl)}
+                    alt={o.title}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="h-12 w-20 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                  />
+                )}
+                <div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-xs font-bold text-[#2563EB] dark:text-blue-400">
+                      {o.discountPercentage}% OFF
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Target: {o.targetCategory}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 font-display text-base font-semibold text-[#172554] dark:text-slate-100">
+                    {o.title}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Window: {o.startDate} {o.startTime} → {o.endDate} {o.endTime}
+                  </p>
                 </div>
-                <h3 className="mt-1 font-display text-base font-semibold text-[#172554] dark:text-slate-100">
-                  {o.title}
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Window: {o.startDate} {o.startTime} → {o.endDate} {o.endTime}
-                </p>
               </div>
               <div className="flex items-center gap-2">
                 <button

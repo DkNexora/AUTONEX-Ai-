@@ -798,8 +798,10 @@ export function AdminPortalPage() {
                           className="flex items-center gap-3 rounded-lg border border-slate-100 bg-[#F4F7FF] p-3 text-xs dark:border-slate-800 dark:bg-slate-950"
                         >
                           <img
-                            src={resolveAssetUrl(p.imageUrl)}
+                            src={resolveAssetUrl(p.thumbnailUrl || p.imageUrl)}
                             alt={p.title}
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="h-10 w-12 shrink-0 rounded border border-slate-200 object-cover dark:border-slate-700"
                           />

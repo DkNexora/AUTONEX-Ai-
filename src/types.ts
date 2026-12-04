@@ -37,6 +37,8 @@ export interface Product {
   offerEndsAt?: string | null;
   activeOfferTitle?: string | null;
   imageUrl: string;
+  imageUrls?: string[];
+  thumbnailUrl?: string;
   demoVideoUrl: string;
   demoVideoPosterUrl?: string;
   demoVideoFileName?: string;
@@ -99,6 +101,14 @@ export interface Banner {
   imageUrl: string;
   tabletImageUrl?: string;
   mobileImageUrl?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
+  mobileMediaUrl?: string;
+  posterUrl?: string;
+  autoplay?: boolean;
+  muted?: boolean;
+  loop?: boolean;
+  displayOrder?: number;
   buttonText: string;
   buttonLink: string;
   displayDuration: number;
@@ -215,6 +225,7 @@ export interface AdminDashboardStats {
     price: number;
     priceUsd?: number;
     imageUrl: string;
+    thumbnailUrl?: string;
     orderCount: number;
     revenue: number;
     isFeatured: boolean;

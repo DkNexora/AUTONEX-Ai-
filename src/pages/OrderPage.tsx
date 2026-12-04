@@ -465,10 +465,12 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
               Order Summary
             </h2>
             <div className="mt-4 overflow-hidden rounded-xl border border-slate-100 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
-              {!imgFailed && selectedProduct.imageUrl ? (
+              {!imgFailed && (selectedProduct.thumbnailUrl || selectedProduct.imageUrl) ? (
                 <img
-                  src={resolveAssetUrl(selectedProduct.imageUrl)}
+                  src={resolveAssetUrl(selectedProduct.thumbnailUrl || selectedProduct.imageUrl)}
                   alt={selectedProduct.title}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="aspect-[16/9] w-full object-cover"

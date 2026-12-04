@@ -29,11 +29,16 @@ export function buildQuickWhatsAppUrl(
 
 export function ProductCard({ product }: { product: Product }) {
   const { settings, refreshStorefront } = useApp();
+  const preferredThumb = product.thumbnailUrl || product.imageUrl;
+  const [imgSrc, setImgSrc] = useState(preferredThumb);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
+    setImgSrc(product.thumbnailUrl || product.imageUrl);
+    setImgLoaded(false);
     setImgFailed(false);
-  }, [product.imageUrl]);
+  }, [product.thumbnailUrl, product.imageUrl]);
 
   const dual = getProductDualPrices(product, settings.usdToInrRate);
   const discountPct = product.effectiveDiscount ?? product.discountPercentage;
@@ -50,20 +55,39 @@ export function ProductCard({ product }: { product: Product }) {
 
   const quickWaUrl = buildQuickWhatsAppUrl(settings.whatsappNumber, product, settings.usdToInrRate);
 
+  const handleImageError = () => {
+    if (imgSrc !== product.imageUrl && product.imageUrl) {
+      setImgSrc(product.imageUrl);
+      setImgLoaded(false);
+    } else {
+      setImgFailed(true);
+    }
+  };
+
   return (
     <article className="group flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900">
       <Link
         to={`/product/${product.slug}`}
         className="relative block aspect-[4/3] overflow-hidden bg-slate-100 dark:bg-slate-800"
       >
-        {!imgFailed && product.imageUrl ? (
-          <img
-            src={resolveAssetUrl(product.imageUrl)}
-            alt={product.title}
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-          />
+        {!imgFailed && imgSrc ? (
+          <>
+            {!imgLoaded && (
+              <div className="absolute inset-0 animate-pulse bg-slate-200 dark:bg-slate-800" />
+            )}
+            <img
+              src={resolveAssetUrl(imgSrc)}
+              alt={product.title}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onLoad={() => setImgLoaded(true)}
+              onError={handleImageError}
+              className={`h-full w-full object-cover transition-all duration-300 group-hover:scale-[1.03] ${
+                imgLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </>
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#2563EB]/10 via-[#06B6D4]/10 to-[#7C3AED]/10 p-6 text-center">
             <span className="font-display text-sm font-semibold text-[#172554] dark:text-white">
