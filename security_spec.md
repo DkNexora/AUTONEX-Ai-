@@ -3,28 +3,35 @@
 ## 1. Data Invariants
 1. **Default Deny Catch-All**: All paths not explicitly matched in `firestore.rules` must deny both reads and writes.
 2. **Admin Role Integrity (`/admins/{uid}`)**:
-   - Only an authenticated user with `request.auth.token.email_verified == true` and verified email matching the bootstrapped admin (`deepakdas2357937738@gmail.com`) may bootstrap `/admins/{uid}` where `uid == request.auth.uid`.
+   - Only an authenticated user with `request.auth.token.email_verified == true` and verified email matching the bootstrapped admin (`deepakdas2357937738@gmail.com`) may create `/admins/{uid}` where `uid == request.auth.uid`.
    - Regular users and unverified tokens cannot read, list, create, update, or delete `/admins/{uid}`.
-   - `uid` and `createdAt` are immutable after creation; `createdAt`/`updatedAt` must equal `request.time`.
-3. **Product Catalog Integrity (`/products/{productId}`)**:
-   - Public storefront visitors may `get` or `list` ONLY documents where `resource.data.isActive == true`.
-   - Inactive/draft products may only be read, created, updated, or deleted by an authenticated, email-verified admin (`isAdmin()`).
-   - Every create/update validates required and allowed keys (`hasAll` + `hasOnly`), bounded string sizes, bounded `features` array (`<= 30`), valid `baseCurrency` (`'USD'` or `'INR'`), non-negative pricing, `updatedByUid == request.auth.uid`, immutable `createdAt`, and server `request.time` timestamps.
-4. **Category Integrity (`/categories/{categoryId}`)**:
-   - Public visitors may read ONLY active categories (`isActive == true`).
-   - Only verified admins may create, update, or delete categories, with strict schema & timestamp checks.
-5. **No `get()`/`exists()` inside `allow list`**: List rules evaluate `resource.data` and verified token claims directly without database lookups.
+   - `uid` and `createdAt` are immutable; `createdAt`/`updatedAt` must equal `request.time`.
+3. **Public Storefront Catalog & Settings (`/settings/site`, `/categories`, `/products`, `/banners`, `/offers`)**:
+   - Storefront settings (`/settings/site`) are readable by `get` only (`list: if false`), writable only by verified `isAdmin()`.
+   - Catalog entities (`categories`, `products`, `banners`, `offers`) expose ONLY active items (`isActive == true`) to public `get`/`list`; drafts/inactive items require admin verification.
+   - Every create/update enforces exact `hasAll` + `hasOnly` key allowlists, bounded lengths, immutable `createdAt`/`numericId`, and server `request.time`.
+4. **Customer Profile PII Isolation (`/users/{uid}`)**:
+   - Customers can `get`, `create`, and `update` ONLY their own `/users/{uid}` document (`request.auth.uid == uid`).
+   - On creation, `role` MUST equal `'customer'` and `isBlocked` MUST equal `false`.
+   - On self-update, customers CANNOT modify `uid`, `email`, `role`, `isBlocked`, or `createdAt`, and blocked users cannot self-unblock or edit profiles.
+   - Listing `/users` is strictly restricted to verified bootstrapped admin without `get()`/`exists()` inside `allow list`.
+5. **Orders & Lead PII Isolation (`/orders`, `/customOrders`, `/contactMessages`)**:
+   - Order creation enforces `status == 'Pending'`, `paidAmount == 0`, `adminNotes == ''`, bounded lengths, server timestamps, and valid `userUid` binding (`request.auth.uid` if signed in, `null` if guest checkout).
+   - Orders `get`/`list` are strictly restricted to the owning signed-in customer (`existing().userUid == request.auth.uid`) or verified admin — zero public/unauthenticated `list` scraping.
+   - Order status updates, payment recording, and deletions are admin-only.
+   - `customOrders` and `contactMessages` allow `create` with strict validation and `status == 'Pending'` (zero unauthenticated reads/lists/updates/deletes).
+6. **No `get()`/`exists()` inside `allow list`**: Every `allow list` rule relies solely on `resource.data` and verified auth token claims.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Result in PERMISSION_DENIED)
-1. **Unauthenticated Product Create**: Anonymous request creating `/products/hacked-item`.
-2. **Non-Admin Customer Product Create**: Signed-in non-admin user with verified email `customer@example.com` attempting `setDoc` on `/products/p1`.
+1. **Unauthenticated Product Create**: Anonymous request writing `/products/hacked-item`.
+2. **Non-Admin Customer Product/Banner/Settings Create**: Signed-in customer attempting `setDoc` on `/products/p1` or `/settings/site`.
 3. **Email Spoofing Attack**: Signed-in user with `email: "deepakdas2357937738@gmail.com"` and `email_verified: false` attempting `/admins/{uid}` or `/products/p1` write.
-4. **Admin Self-Escalation**: Customer creating `/admins/{customerUid}` with `role: "admin"`.
-5. **Admin List Enumeration**: Signed-in non-admin attempting `getDocs(collection(db, 'admins'))`.
-6. **Inactive Product Leak (Get)**: Public unauthenticated `getDoc` on a product with `isActive: false`.
-7. **Unfiltered Product List Scraping**: Public unauthenticated `getDocs(collection(db, 'products'))` without `where('isActive', '==', true)`.
-8. **Shadow Field Injection on Product Update**: Admin sending an extra ghost key `{ title: "Valid", isApprovedBypass: true }` on `/products/p1`.
-9. **Path ID Poisoning**: Attempting to write `/products/bad$path..with..invalidchars`.
-10. **Client Timestamp Tampering**: Admin writing `createdAt: Timestamp.fromDate(new Date(0))` instead of `serverTimestamp()` (`request.time`).
-11. **Immutable Field Overwrite**: Admin modifying `createdAt` during a product `update`.
-12. **Denial-of-Wallet Oversized Payload**: Admin writing a `features` list of > 30 items or a `description` > 10,000 characters.
+4. **Admin Self-Escalation**: Customer creating `/admins/{customerUid}` with `role: "admin"` OR `/users/{uid}` with `role: "admin"` or `isBlocked: true`.
+5. **Customer Self-Privilege Escalation on Update**: Signed-in customer updating `/users/{uid}` to set `role: "admin"` or `isBlocked: false`.
+6. **PII Order / Customer Scraping**: Unauthenticated user or signed-in Customer A calling `getDocs(collection(db, 'orders'))`, `getDocs(collection(db, 'users'))`, `getDocs(collection(db, 'customOrders'))`, or `getDocs(collection(db, 'contactMessages'))`.
+7. **Cross-Tenant Order Read**: Signed-in Customer A calling `getDoc(doc(db, 'orders', customerBOrderId))`.
+8. **Order Tampering at Creation**: Guest or customer placing an order with `status: "Completed"` or `paidAmount: 9999`.
+9. **Inactive Catalog Leak**: Public unauthenticated `getDoc` or unfiltered `getDocs` returning an `isActive: false` product/category/banner/offer.
+10. **Shadow Field Injection**: Admin or customer sending an extra unapproved key (`{ isApprovedBypass: true }`).
+11. **Path ID Poisoning & Client Timestamp Tampering**: Invalid characters in document ID or writing `createdAt: Timestamp.fromDate(new Date(0))`.
+12. **Denial-of-Wallet Oversized Payload**: Writing `features` > 30 items or `description` > 10,000 characters or `requirements` > 5,000 characters.

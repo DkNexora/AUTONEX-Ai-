@@ -1,0 +1,52 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerifiedAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'deepakdas2357937738@gmail.com';
+    }
+
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^image/(webp|avif|jpeg|png|svg\\+xml)$');
+    }
+
+    function isAllowedVideo() {
+      return request.resource != null
+        && request.resource.size <= 100 * 1024 * 1024
+        && request.resource.contentType == 'video/mp4';
+    }
+
+    // Public read for storefront product/banner/category/site assets; verified admin write/delete only
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /banners/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /categories/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && isAllowedImage();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /site/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && (isAllowedImage() || isAllowedVideo());
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Default deny for everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

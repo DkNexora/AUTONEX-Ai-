@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AppProvider } from './context/AppContext.tsx';
 import { RouterProvider, useRouter } from './lib/router.tsx';
 import { Layout } from './components/Layout.tsx';
@@ -58,12 +59,14 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <RouterProvider>
-      <AppProvider>
-        <Layout>
-          <AppRoutes />
-        </Layout>
-      </AppProvider>
-    </RouterProvider>
+    <ErrorBoundary>
+      <RouterProvider>
+        <AppProvider>
+          <Layout>
+            <AppRoutes />
+          </Layout>
+        </AppProvider>
+      </RouterProvider>
+    </ErrorBoundary>
   );
 }

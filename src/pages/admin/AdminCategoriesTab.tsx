@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Edit3, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
+  deleteCategoryFromFirestore,
+  fetchAdminCategoriesFromFirestore,
+  saveCategoryToFirestore,
+} from '../../lib/firebase-store.ts';
+import {
+  deleteFirebaseStorageMediaByUrl,
   uploadMediaWithProgress,
   validateImageFileBeforeUpload,
 } from '../../lib/media-upload.ts';
@@ -18,13 +24,13 @@ const EMPTY_CAT = {
 };
 
 export function AdminCategoriesTab() {
-  const { authFetch, refreshStorefront, notify, adminToken, customerToken, user } = useApp();
-  const uploadToken = adminToken || (user?.role === 'admin' ? customerToken : null);
+  const { refreshStorefront, notify } = useApp();
 
-  const [items, setItems] = useState<CategoryRecord[]>([]);
+  const [items, setItems] = useState<Array<CategoryRecord & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_CAT);
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -32,15 +38,14 @@ export function AdminCategoriesTab() {
   const loadCategories = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/admin/categories', {}, true);
-      if (res.ok) {
-        const data = await res.json();
-        setItems(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchAdminCategoriesFromFirestore();
+      setItems(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load categories.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch]);
+  }, [notify]);
 
   useEffect(() => {
     loadCategories();
@@ -57,9 +62,12 @@ export function AdminCategoriesTab() {
       const result = await uploadMediaWithProgress({
         file,
         kind: 'image',
-        token: uploadToken,
+        folder: 'categories',
         onProgress: (pct) => setUploadProgress(pct),
       });
+      if (form.imageUrl && form.imageUrl !== result.url) {
+        await deleteFirebaseStorageMediaByUrl(form.imageUrl);
+      }
       setForm((p) => ({ ...p, imageUrl: result.url }));
       notify('Category image uploaded.', 'success');
     } catch (uploadErr: unknown) {
@@ -71,12 +79,14 @@ export function AdminCategoriesTab() {
 
   const openNew = () => {
     setEditingId(null);
+    setEditingFirestoreId(null);
     setForm({ ...EMPTY_CAT, displayOrder: items.length + 1 });
     setShowForm(true);
   };
 
-  const openEdit = (c: CategoryRecord) => {
+  const openEdit = (c: CategoryRecord & { firestoreId?: string }) => {
     setEditingId(c.id);
+    setEditingFirestoreId(c.firestoreId || c.slug);
     setForm({
       name: c.name,
       slug: c.slug,
@@ -93,21 +103,15 @@ export function AdminCategoriesTab() {
     if (saving || uploadProgress !== null) return;
     setSaving(true);
     try {
-      const url = editingId ? `/api/admin/categories/${editingId}` : '/api/admin/categories';
-      const method = editingId ? 'PUT' : 'POST';
-      const res = await authFetch(
-        url,
-        {
-          method,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(form),
-        },
-        true
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not save category.');
+      await saveCategoryToFirestore({
+        ...form,
+        id: editingId || undefined,
+        firestoreId: editingFirestoreId || undefined,
+      });
       notify(editingId ? 'Category updated.' : 'Category created.', 'success');
       setShowForm(false);
+      setEditingId(null);
+      setEditingFirestoreId(null);
       await Promise.all([loadCategories(), refreshStorefront()]);
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'Save failed.', 'error');
@@ -116,26 +120,27 @@ export function AdminCategoriesTab() {
     }
   };
 
-  const toggleActive = async (c: CategoryRecord) => {
-    const res = await authFetch(
-      `/api/admin/categories/${c.id}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive: !c.isActive }),
-      },
-      true
-    );
-    if (res.ok) {
+  const toggleActive = async (c: CategoryRecord & { firestoreId?: string }) => {
+    try {
+      await saveCategoryToFirestore({
+        ...c,
+        isActive: !c.isActive,
+        firestoreId: c.firestoreId || c.slug,
+      });
       await Promise.all([loadCategories(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not update category.', 'error');
     }
   };
 
-  const handleDelete = async (id: number) => {
-    const res = await authFetch(`/api/admin/categories/${id}`, { method: 'DELETE' }, true);
-    if (res.ok) {
+  const handleDelete = async (c: CategoryRecord & { firestoreId?: string }) => {
+    try {
+      await deleteCategoryFromFirestore(c.firestoreId || c.slug);
+      await deleteFirebaseStorageMediaByUrl(c.imageUrl);
       notify('Category deleted.', 'info');
       await Promise.all([loadCategories(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not delete category.', 'error');
     }
   };
 
@@ -339,7 +344,7 @@ export function AdminCategoriesTab() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDelete(c.id)}
+                    onClick={() => handleDelete(c)}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:underline dark:text-red-400"
                   >
                     <Trash2 className="h-3 w-3" />

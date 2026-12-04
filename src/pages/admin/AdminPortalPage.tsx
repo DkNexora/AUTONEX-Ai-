@@ -24,7 +24,9 @@ import {
 import { Link, useRouter } from '../../lib/router.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { convertInrToUsd, formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
-import { readJsonSafe, resolveAssetUrl } from '../../lib/assetUrl.ts';
+import { resolveAssetUrl } from '../../lib/assetUrl.ts';
+import { computeAdminDashboardStatsFromFirestore } from '../../lib/firebase-store.ts';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from '../../lib/firestore-products.ts';
 import type { AdminDashboardStats, ContactMessage } from '../../types.ts';
 import { AdminProductsTab } from './AdminProductsTab.tsx';
 import { AdminOrdersTab } from './AdminOrdersTab.tsx';
@@ -56,18 +58,13 @@ export function AdminPortalPage() {
   const {
     isAdminAuthenticated,
     adminAuthReady,
-    adminMustChangePassword,
-    adminNeedsFirstRunClaim,
     adminSessionError,
     refreshAdminSession,
     loginAdmin,
-    claimAdmin,
-    changeAdminPassword,
-    resetAdminPasswordWithGoogle,
+    requestAdminPasswordReset,
     signInWithGoogle,
     logoutCustomer,
     logoutAdmin,
-    authFetch,
     settings,
     theme,
     toggleTheme,
@@ -77,25 +74,17 @@ export function AdminPortalPage() {
 
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [newResetPassword, setNewResetPassword] = useState('');
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [retryingSession, setRetryingSession] = useState(false);
-
-  const [currentForcedPassword, setCurrentForcedPassword] = useState('');
-  const [newForcedPassword, setNewForcedPassword] = useState('');
-  const [confirmForcedPassword, setConfirmForcedPassword] = useState('');
-  const [forcedChangeError, setForcedChangeError] = useState<string | null>(null);
-  const [forcedChangeSubmitting, setForcedChangeSubmitting] = useState(false);
 
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [loadingStats, setLoadingStats] = useState(false);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
 
-  const needsFirstRunClaim = adminNeedsFirstRunClaim;
   const checkingAuthStatus = !adminAuthReady;
 
   const activeTab: AdminTab =
@@ -136,30 +125,22 @@ export function AdminPortalPage() {
   }, [adminAuthReady, isAdminAuthenticated, cleanPath, navigate]);
 
   const loadDashboard = useCallback(async () => {
-    if (!isAdminAuthenticated || adminMustChangePassword) return;
+    if (!isAdminAuthenticated) return;
     setLoadingStats(true);
     setDashboardError(null);
     try {
-      const [statsRes, msgRes] = await Promise.all([
-        authFetch('/api/admin/dashboard', {}, true),
-        authFetch('/api/admin/messages', {}, true),
-      ]);
-      if (statsRes.ok) {
-        setStats(await statsRes.json());
-      } else if (statsRes.status !== 401) {
-        const errPayload = await readJsonSafe<{ error?: string }>(statsRes);
-        setDashboardError(errPayload.error || 'Unable to load dashboard analytics.');
-      }
-      if (msgRes.ok) {
-        const m = await msgRes.json();
-        setMessages(Array.isArray(m) ? m : []);
-      }
-    } catch {
-      setDashboardError('Network error while loading dashboard data. Please retry.');
+      const { stats: fsStats, messages: fsMessages } =
+        await computeAdminDashboardStatsFromFirestore(settings.usdToInrRate);
+      setStats(fsStats);
+      setMessages(fsMessages);
+    } catch (err: unknown) {
+      setDashboardError(
+        err instanceof Error ? err.message : 'Unable to load dashboard analytics from Firestore.'
+      );
     } finally {
       setLoadingStats(false);
     }
-  }, [isAdminAuthenticated, adminMustChangePassword, authFetch]);
+  }, [isAdminAuthenticated, settings.usdToInrRate]);
 
   useEffect(() => {
     loadDashboard();
@@ -169,33 +150,22 @@ export function AdminPortalPage() {
     e.preventDefault();
     if (authSubmitting) return;
     setAuthError(null);
+    setResetNotice(null);
 
     if (!adminEmail.trim() || !adminEmail.includes('@')) {
       setAuthError('Enter your authorized administrator email.');
       return;
     }
 
-    if (needsFirstRunClaim) {
-      if (adminPassword.length < 8) {
-        setAuthError('Choose an admin password with at least 8 characters.');
-        return;
-      }
-      if (adminPassword !== confirmPassword) {
-        setAuthError('Passwords do not match.');
-        return;
-      }
+    if (!adminPassword) {
+      setAuthError('Enter your administrator password.');
+      return;
     }
 
     setAuthSubmitting(true);
     try {
-      if (needsFirstRunClaim) {
-        await claimAdmin(adminEmail.trim(), adminPassword);
-        await refreshAdminSession();
-      } else {
-        await loginAdmin(adminEmail.trim(), adminPassword);
-      }
+      await loginAdmin(adminEmail.trim(), adminPassword);
       setAdminPassword('');
-      setConfirmPassword('');
       navigate('/admin/dashboard', { replace: true });
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -208,15 +178,16 @@ export function AdminPortalPage() {
     e.preventDefault();
     if (authSubmitting) return;
     setAuthError(null);
-    if (newResetPassword.length < 8) {
-      setAuthError('New password must be at least 8 characters.');
+    setResetNotice(null);
+    const targetEmail = (adminEmail || BOOTSTRAPPED_ADMIN_EMAIL).trim();
+    if (!targetEmail.includes('@')) {
+      setAuthError('Enter your authorized administrator email.');
       return;
     }
     setAuthSubmitting(true);
     try {
-      await resetAdminPasswordWithGoogle(newResetPassword);
-      setNewResetPassword('');
-      setShowForgotPassword(false);
+      const msg = await requestAdminPasswordReset(targetEmail);
+      setResetNotice(msg);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Password reset failed.');
     } finally {
@@ -226,6 +197,7 @@ export function AdminPortalPage() {
 
   const handleGoogleAdmin = async () => {
     setAuthError(null);
+    setResetNotice(null);
     setAuthSubmitting(true);
     try {
       const signedInUser = await signInWithGoogle();
@@ -247,33 +219,6 @@ export function AdminPortalPage() {
   const handleAdminLogout = async () => {
     await logoutAdmin();
     navigate('/admin/login', { replace: true });
-  };
-
-  const handleForcedPasswordChange = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (forcedChangeSubmitting) return;
-    setForcedChangeError(null);
-    if (newForcedPassword.length < 8) {
-      setForcedChangeError('New administrator password must be at least 8 characters.');
-      return;
-    }
-    if (newForcedPassword !== confirmForcedPassword) {
-      setForcedChangeError('New passwords do not match.');
-      return;
-    }
-    setForcedChangeSubmitting(true);
-    try {
-      await changeAdminPassword(currentForcedPassword, newForcedPassword);
-      setCurrentForcedPassword('');
-      setNewForcedPassword('');
-      setConfirmForcedPassword('');
-    } catch (err: unknown) {
-      setForcedChangeError(
-        err instanceof Error ? err.message : 'Unable to update administrator password.'
-      );
-    } finally {
-      setForcedChangeSubmitting(false);
-    }
   };
 
   const ThemeToggleButton = (
@@ -333,16 +278,12 @@ export function AdminPortalPage() {
               ? 'Checking Admin Session...'
               : showForgotPassword
                 ? 'Reset Admin Password'
-                : needsFirstRunClaim
-                  ? 'First-Run Admin Setup'
-                  : 'Admin Panel Login'}
+                : 'Admin Panel Login'}
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
             {showForgotPassword
-              ? 'Verify ownership using your authorized administrator Google account to set a new admin password.'
-              : needsFirstRunClaim
-                ? 'Configure your administrator email and initial password to lock the Admin Panel.'
-                : 'Sign in with your administrator email and password to access the dashboard.'}
+              ? 'Send a Firebase password reset link to your authorized administrator email.'
+              : 'Sign in with your authorized administrator Google account or email & password.'}
           </p>
 
           {(authError || adminSessionError) && (
@@ -368,18 +309,24 @@ export function AdminPortalPage() {
             </div>
           )}
 
+          {resetNotice && (
+            <div className="mt-5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/60 dark:text-emerald-200">
+              {resetNotice}
+            </div>
+          )}
+
           {!checkingAuthStatus && showForgotPassword ? (
             <form onSubmit={handleForgotPasswordSubmit} className="mt-6 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                  New Admin Password (min 8 chars)
+                  Authorized Admin Email
                 </label>
                 <input
-                  type="password"
+                  type="email"
                   required
-                  value={newResetPassword}
-                  onChange={(e) => setNewResetPassword(e.target.value)}
-                  placeholder="Enter new strong password"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder={BOOTSTRAPPED_ADMIN_EMAIL}
                   className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
@@ -388,15 +335,14 @@ export function AdminPortalPage() {
                 disabled={authSubmitting}
                 className="btn-gradient w-full rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-60"
               >
-                {authSubmitting
-                  ? 'Verifying Google Account...'
-                  : 'Verify Google & Reset Password'}
+                {authSubmitting ? 'Sending Reset Email...' : 'Send Password Reset Email'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setShowForgotPassword(false);
                   setAuthError(null);
+                  setResetNotice(null);
                 }}
                 className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-[#172554] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-white"
               >
@@ -406,7 +352,24 @@ export function AdminPortalPage() {
           ) : (
             !checkingAuthStatus && (
               <>
-                <form onSubmit={handleAdminAuthSubmit} className="mt-6 space-y-4">
+                <button
+                  type="button"
+                  onClick={handleGoogleAdmin}
+                  disabled={authSubmitting}
+                  className="btn-gradient mt-6 flex w-full items-center justify-center rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-60"
+                >
+                  {authSubmitting
+                    ? 'Authenticating...'
+                    : 'Login with Authorized Admin Google Account'}
+                </button>
+
+                <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                  <span>or sign in with email</span>
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                </div>
+
+                <form onSubmit={handleAdminAuthSubmit} className="space-y-4">
                   <div>
                     <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
                       Admin Email
@@ -416,7 +379,7 @@ export function AdminPortalPage() {
                       required
                       value={adminEmail}
                       onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="admin@autonexai.com"
+                      placeholder={BOOTSTRAPPED_ADMIN_EMAIL}
                       className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </div>
@@ -424,22 +387,19 @@ export function AdminPortalPage() {
                   <div>
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                        {needsFirstRunClaim
-                          ? 'Create Admin Password (min 8 chars)'
-                          : 'Admin Password'}
+                        Admin Password
                       </label>
-                      {!needsFirstRunClaim && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowForgotPassword(true);
-                            setAuthError(null);
-                          }}
-                          className="text-xs font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
-                        >
-                          Forgot Password
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowForgotPassword(true);
+                          setAuthError(null);
+                          setResetNotice(null);
+                        }}
+                        className="text-xs font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
+                      >
+                        Forgot Password
+                      </button>
                     </div>
                     <input
                       type="password"
@@ -451,49 +411,14 @@ export function AdminPortalPage() {
                     />
                   </div>
 
-                  {needsFirstRunClaim && (
-                    <div>
-                      <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                        Confirm Admin Password
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Re-enter password"
-                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                  )}
-
                   <button
                     type="submit"
                     disabled={authSubmitting}
-                    className="btn-gradient w-full rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-60"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-[#172554] hover:border-[#2563EB] disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-blue-500"
                   >
-                    {authSubmitting
-                      ? 'Authenticating...'
-                      : needsFirstRunClaim
-                        ? 'Save Admin Credentials & Login'
-                        : 'Login'}
+                    {authSubmitting ? 'Authenticating...' : 'Login with Email & Password'}
                   </button>
                 </form>
-
-                <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                  <span>or</span>
-                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleGoogleAdmin}
-                  disabled={authSubmitting}
-                  className="flex w-full items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-[#172554] hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-blue-500"
-                >
-                  Login with Authorized Admin Google Account
-                </button>
               </>
             )
           )}
@@ -506,101 +431,6 @@ export function AdminPortalPage() {
               Return to Storefront
             </Link>
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (adminMustChangePassword) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F4F7FF] px-4 py-12 dark:bg-slate-950">
-        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-display text-base font-bold text-[#172554] dark:text-white">
-              {settings.siteName}
-            </span>
-            <div className="flex items-center gap-2">
-              {ThemeToggleButton}
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
-                <Lock className="h-3.5 w-3.5" />
-                <span>Password Update Required</span>
-              </span>
-            </div>
-          </div>
-
-          <h1 className="mt-6 font-display text-2xl font-bold text-[#172554] dark:text-white">
-            Update Initial Admin Password
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-            For security, you must set a new personal administrator password after your first login
-            before accessing the Admin Dashboard.
-          </p>
-
-          {forcedChangeError && (
-            <div className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-200">
-              {forcedChangeError}
-            </div>
-          )}
-
-          <form onSubmit={handleForcedPasswordChange} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                Current Password
-              </label>
-              <input
-                type="password"
-                required
-                value={currentForcedPassword}
-                onChange={(e) => setCurrentForcedPassword(e.target.value)}
-                placeholder="Enter current password"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                New Password (min 8 chars)
-              </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={newForcedPassword}
-                onChange={(e) => setNewForcedPassword(e.target.value)}
-                placeholder="Choose a strong new password"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                Confirm New Password
-              </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={confirmForcedPassword}
-                onChange={(e) => setConfirmForcedPassword(e.target.value)}
-                placeholder="Re-enter new password"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={forcedChangeSubmitting}
-              className="btn-gradient w-full rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-60"
-            >
-              {forcedChangeSubmitting ? 'Updating Password...' : 'Save Password & Continue'}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={handleAdminLogout}
-            className="mt-4 w-full rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-red-400"
-          >
-            Sign Out
-          </button>
         </div>
       </div>
     );

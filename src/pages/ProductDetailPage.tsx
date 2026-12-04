@@ -14,7 +14,7 @@ import { CountdownTimer } from '../components/CountdownTimer.tsx';
 import { MediaVideoPlayer } from '../components/MediaVideoPlayer.tsx';
 import { buildQuickWhatsAppUrl } from '../components/ProductCard.tsx';
 import { formatInr, formatUsd, getProductDualPrices } from '../lib/currency.ts';
-import { resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { resolveAssetUrl } from '../lib/assetUrl.ts';
 import { fetchProductBySlugFromFirestore } from '../lib/firestore-products.ts';
 import type { Product } from '../types.ts';
 
@@ -42,20 +42,6 @@ export function ProductDetailPage({ slug }: { slug: string }) {
     let active = true;
     setLoading(true);
     (async () => {
-      try {
-        const res = await fetch(resolveApiUrl(`/api/products/${encodeURIComponent(slug)}`));
-        if (res.ok) {
-          const data = await res.json();
-          if (active) {
-            setProduct(data);
-            setError(null);
-          }
-          return;
-        }
-      } catch {
-        // Fall through to Cloud Firestore lookup
-      }
-
       try {
         const fsProduct = await fetchProductBySlugFromFirestore(slug, settings.usdToInrRate);
         if (active) {

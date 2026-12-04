@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Mail, MapPin, MessageCircle, Phone, Send } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { useApp } from '../context/AppContext.tsx';
-import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
+import { createContactMessageInFirestore } from '../lib/firebase-store.ts';
 
 export function ContactPage() {
   const { settings, notify } = useApp();
@@ -26,13 +26,7 @@ export function ContactPage() {
     if (submitting) return;
     setSubmitting(true);
     try {
-      const res = await fetch(resolveApiUrl('/api/contact'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      });
-      const data = await readJsonSafe<{ error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to send message.');
+      await createContactMessageInFirestore(form);
       notify('Message sent successfully! We will contact you shortly.', 'success');
       setForm({ name: '', email: '', mobile: '', subject: '', message: '' });
     } catch (err: unknown) {

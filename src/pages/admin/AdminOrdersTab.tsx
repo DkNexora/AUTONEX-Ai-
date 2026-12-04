@@ -1,18 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, MessageCircle, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
+import {
+  deleteOrderFromFirestore,
+  downloadOrdersCsv,
+  fetchAdminOrdersFromFirestore,
+  updateOrderInFirestore,
+} from '../../lib/firebase-store.ts';
 import type { Order } from '../../types.ts';
 
 const STATUS_OPTIONS = ['Pending', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
 
 export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }) {
-  const { authFetch, notify, settings } = useApp();
-  const [orders, setOrders] = useState<Order[]>([]);
+  const { notify, settings } = useApp();
+  const [orders, setOrders] = useState<Array<Order & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<(Order & { firestoreId?: string }) | null>(null);
   const [editStatus, setEditStatus] = useState('Pending');
   const [editPaidAmount, setEditPaidAmount] = useState(0);
   const [editNotes, setEditNotes] = useState('');
@@ -22,24 +28,35 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams();
-      if (search.trim()) qs.set('search', search.trim());
-      if (statusFilter !== 'all') qs.set('status', statusFilter);
-      const res = await authFetch(`/api/admin/orders?${qs.toString()}`, {}, true);
-      if (res.ok) {
-        const data = await res.json();
-        setOrders(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchAdminOrdersFromFirestore();
+      setOrders(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load orders.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch, search, statusFilter]);
+  }, [notify]);
 
   useEffect(() => {
     loadOrders();
   }, [loadOrders]);
 
-  const openOrderDetail = (o: Order) => {
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        o.orderNumber.toLowerCase().includes(q) ||
+        o.fullName.toLowerCase().includes(q) ||
+        (o.email || '').toLowerCase().includes(q) ||
+        (o.mobileNumber || '').toLowerCase().includes(q) ||
+        o.productTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, search, statusFilter]);
+
+  const openOrderDetail = (o: Order & { firestoreId?: string }) => {
     setSelectedOrder(o);
     setEditStatus(o.status);
     setEditPaidAmount(o.paidAmount);
@@ -51,24 +68,17 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
     setSaving(true);
     const nextStatus = overrideStatus || editStatus;
     try {
-      const res = await authFetch(
-        `/api/admin/orders/${selectedOrder.id}`,
+      const updated = await updateOrderInFirestore(
+        selectedOrder.firestoreId || selectedOrder.orderNumber.toLowerCase(),
         {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            status: nextStatus,
-            paidAmount: Number(editPaidAmount) || 0,
-            adminNotes: editNotes,
-          }),
-        },
-        true
+          status: nextStatus,
+          paidAmount: Number(editPaidAmount) || 0,
+          adminNotes: editNotes,
+        }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not update order.');
-      setSelectedOrder(data);
-      setEditStatus(data.status);
-      notify(`Order ${data.orderNumber} updated to ${data.status}.`, 'success');
+      setSelectedOrder(updated);
+      setEditStatus(updated.status);
+      notify(`Order ${updated.orderNumber} updated to ${updated.status}.`, 'success');
       await loadOrders();
       if (onStatsChange) onStatsChange();
     } catch (err: unknown) {
@@ -78,30 +88,21 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
     }
   };
 
-  const handleDeleteOrder = async (id: number) => {
-    const res = await authFetch(`/api/admin/orders/${id}`, { method: 'DELETE' }, true);
-    if (res.ok) {
+  const handleDeleteOrder = async (o: Order & { firestoreId?: string }) => {
+    try {
+      await deleteOrderFromFirestore(o.firestoreId || o.orderNumber.toLowerCase());
       setConfirmDeleteId(null);
-      if (selectedOrder?.id === id) setSelectedOrder(null);
+      if (selectedOrder?.id === o.id) setSelectedOrder(null);
       notify('Order deleted.', 'info');
       await loadOrders();
       if (onStatsChange) onStatsChange();
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not delete order.', 'error');
     }
   };
 
-  const handleExportCsv = async () => {
-    const res = await authFetch('/api/admin/orders/export', {}, true);
-    if (!res.ok) {
-      notify('Could not export CSV.', 'error');
-      return;
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'autonex-ai-orders.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCsv = () => {
+    downloadOrdersCsv(filteredOrders);
   };
 
   const customerWhatsAppUrl = (o: Order) => {
@@ -163,7 +164,7 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
             <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
               Loading orders...
             </div>
-          ) : orders.length === 0 ? (
+          ) : filteredOrders.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
               No orders match your filter criteria.
             </div>
@@ -180,7 +181,7 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {orders.map((o) => {
+                  {filteredOrders.map((o) => {
                     const dual = getOrderDualPrices(o, settings.usdToInrRate);
                     return (
                       <tr
@@ -252,7 +253,7 @@ export function AdminOrdersTab({ onStatsChange }: { onStatsChange?: () => void }
                 {confirmDeleteId === selectedOrder.id ? (
                   <button
                     type="button"
-                    onClick={() => handleDeleteOrder(selectedOrder.id)}
+                    onClick={() => handleDeleteOrder(selectedOrder)}
                     className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
                   >
                     Confirm Delete

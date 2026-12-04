@@ -14,11 +14,13 @@ import {
   getOrderDualPrices,
   getProductDualPrices,
 } from '../lib/currency.ts';
-import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { resolveAssetUrl } from '../lib/assetUrl.ts';
+import { fetchProductBySlugFromFirestore } from '../lib/firestore-products.ts';
+import { placeOrderInFirestore } from '../lib/firebase-store.ts';
 import type { Order, Product } from '../types.ts';
 
 export function OrderPage({ initialSlug }: { initialSlug?: string }) {
-  const { products, settings, user, authFetch, notify, loading: catalogLoading } = useApp();
+  const { products, settings, user, notify, loading: catalogLoading } = useApp();
 
   const [fetchedProduct, setFetchedProduct] = useState<Product | null>(null);
   const [loadingProduct, setLoadingProduct] = useState(false);
@@ -39,8 +41,7 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
     }
     let active = true;
     setLoadingProduct(true);
-    fetch(resolveApiUrl(`/api/products/${encodeURIComponent(initialSlug)}`))
-      .then(async (res) => (res.ok ? res.json() : null))
+    fetchProductBySlugFromFirestore(initialSlug, settings.usdToInrRate)
       .then((data) => {
         if (active && data) setFetchedProduct(data);
       })
@@ -51,7 +52,7 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
     return () => {
       active = false;
     };
-  }, [initialSlug, products]);
+  }, [initialSlug, products, settings.usdToInrRate]);
 
   // STRICT: ONLY these 4 customer input fields
   const [fullName, setFullName] = useState(user?.fullName || '');
@@ -117,42 +118,50 @@ export function OrderPage({ initialSlug }: { initialSlug?: string }) {
 
     setSubmitting(true);
     try {
-      const res = await authFetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: fullName.trim(),
-          mobileNumber: mobDigits,
-          whatsappNumber: waDigits,
-          email: trimmedEmail,
-          productId: selectedProduct.id,
-        }),
+      const { order } = await placeOrderInFirestore({
+        productId: selectedProduct.id,
+        productTitle: selectedProduct.title,
+        productCategory: selectedProduct.categoryLabel || selectedProduct.category,
+        productPriceInr: dual.effectiveInr,
+        productPriceUsd: dual.effectiveUsd,
+        exchangeRateUsed: dual.rate,
+        fullName: fullName.trim(),
+        mobileNumber: mobDigits,
+        whatsappNumber: waDigits,
+        email: trimmedEmail,
+        fullAddress: user?.fullAddress || '',
+        city: user?.city || '',
+        state: user?.state || '',
+        pinCode: user?.pinCode || '',
+        additionalRequirements: '',
       });
-      const data = await readJsonSafe<{
-        order?: Order;
-        whatsappUrl?: string;
-        whatsappMessage?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok || !data.order) {
-        throw new Error(data.error || 'Could not place order.');
-      }
+
+      const waDigitsRaw = settings.whatsappNumber.replace(/\D/g, '') || '918908390970';
+      const targetWa = waDigitsRaw.length === 10 ? `91${waDigitsRaw}` : waDigitsRaw;
+      const whatsappMessage = [
+        `NEW ORDER - ${settings.siteName}`,
+        `Order ID: ${order.orderNumber}`,
+        `Product: ${order.productTitle} (#${order.productId ?? ''})`,
+        `Price: ${formatUsd(dual.effectiveUsd)} / ${formatInr(dual.effectiveInr)}`,
+        `Customer: ${order.fullName}`,
+        `Mobile: ${order.mobileNumber}`,
+        `WhatsApp: ${order.whatsappNumber}`,
+        `Email: ${order.email}`,
+      ].join('\n');
+      const whatsappUrl = `https://wa.me/${targetWa}?text=${encodeURIComponent(whatsappMessage)}`;
 
       setOrderResult({
-        order: data.order,
-        whatsappUrl: data.whatsappUrl || '',
-        whatsappMessage: data.whatsappMessage || '',
+        order,
+        whatsappUrl,
+        whatsappMessage,
       });
-      notify(`Order ${data.order.orderNumber} recorded! Review & send on WhatsApp.`, 'success');
+      notify(`Order ${order.orderNumber} recorded! Review & send on WhatsApp.`, 'success');
 
-      // User-gesture-initiated navigation to pre-filled WhatsApp confirmation link (user sends manually)
-      if (data.whatsappUrl) {
-        const anchor = document.createElement('a');
-        anchor.href = data.whatsappUrl;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-        anchor.click();
-      }
+      const anchor = document.createElement('a');
+      anchor.href = whatsappUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.click();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to place order.';
       setFormError(msg);

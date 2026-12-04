@@ -42,7 +42,6 @@ import type { Product } from '../../types.ts';
 
 type AdminProductRow = Product & {
   firestoreId?: string;
-  isSqlBacked?: boolean;
 };
 
 const EMPTY_FORM = {
@@ -77,17 +76,12 @@ type UploadTarget = 'image' | 'video' | 'poster';
 
 export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: boolean }) {
   const {
-    authFetch,
     categories,
     settings,
     refreshStorefront,
     notify,
-    adminToken,
-    customerToken,
     signInWithGoogle,
-    user,
   } = useApp();
-  const uploadToken = adminToken || (user?.role === 'admin' ? customerToken : null);
   const activeRate = settings.usdToInrRate > 0 ? settings.usdToInrRate : 85;
   const firebaseAdminActive = isVerifiedFirebaseAdmin();
 
@@ -96,7 +90,6 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const [syncingFirestore, setSyncingFirestore] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
-  const [editingSqlBacked, setEditingSqlBacked] = useState(false);
   const [showForm, setShowForm] = useState(defaultOpenNew);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -113,7 +106,6 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
     if (defaultOpenNew) {
       setEditingId(null);
       setEditingFirestoreId(null);
-      setEditingSqlBacked(false);
       setForm({
         ...EMPTY_FORM,
         originalPrice: convertUsdToInr(EMPTY_FORM.originalPriceUsd, activeRate),
@@ -128,41 +120,14 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
-      const [sqlRes, fsRes] = await Promise.allSettled([
-        authFetch('/api/admin/products', {}, true),
-        isVerifiedFirebaseAdmin()
-          ? fetchAdminProductsFromFirestore(activeRate)
-          : Promise.resolve([] as Array<Product & { firestoreId: string }>),
-      ]);
-
-      const merged = new Map<string, AdminProductRow>();
-
-      if (sqlRes.status === 'fulfilled' && sqlRes.value.ok) {
-        const sqlData = await sqlRes.value.json().catch(() => []);
-        if (Array.isArray(sqlData)) {
-          for (const row of sqlData as Product[]) {
-            merged.set(row.slug, { ...row, isSqlBacked: true });
-          }
-        }
-      }
-
-      if (fsRes.status === 'fulfilled' && Array.isArray(fsRes.value)) {
-        for (const fsRow of fsRes.value) {
-          const existing = merged.get(fsRow.slug);
-          merged.set(fsRow.slug, {
-            ...fsRow,
-            id: existing?.id || fsRow.id,
-            firestoreId: fsRow.firestoreId,
-            isSqlBacked: Boolean(existing?.isSqlBacked),
-          });
-        }
-      }
-
-      setItems(Array.from(merged.values()));
+      const fsRows = await fetchAdminProductsFromFirestore(activeRate);
+      setItems(fsRows);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load products from Firestore.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch, activeRate]);
+  }, [activeRate, notify]);
 
   useEffect(() => {
     loadProducts();
@@ -172,15 +137,8 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
     progress.image !== null || progress.video !== null || progress.poster !== null;
 
   const cleanupUnsavedUpload = async (url: string) => {
-    if (!url) return;
-    if (url.includes('firebasestorage.googleapis.com')) {
-      await deleteFirebaseStorageMediaByUrl(url);
-      return;
-    }
-    if (!url.startsWith('/uploads/')) return;
-    await authFetch(`/api/admin/upload?url=${encodeURIComponent(url)}`, { method: 'DELETE' }, true).catch(
-      () => {}
-    );
+    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
+    await deleteFirebaseStorageMediaByUrl(url);
   };
 
   const handleUpload = async (file: File, target: UploadTarget) => {
@@ -227,7 +185,7 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
       const result = await uploadMediaWithProgress({
         file,
         kind: target === 'video' ? 'video' : 'image',
-        token: uploadToken,
+        folder: 'products',
         onProgress: (pct) => setProgress((p) => ({ ...p, [target]: pct })),
       });
 
@@ -296,7 +254,6 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const openNew = () => {
     setEditingId(null);
     setEditingFirestoreId(null);
-    setEditingSqlBacked(false);
     setForm({
       ...EMPTY_FORM,
       originalPrice: convertUsdToInr(EMPTY_FORM.originalPriceUsd, activeRate),
@@ -310,7 +267,6 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
   const openEdit = (p: AdminProductRow) => {
     setEditingId(p.id);
     setEditingFirestoreId(p.firestoreId || p.slug || null);
-    setEditingSqlBacked(Boolean(p.isSqlBacked));
     setMediaWarnings({});
     setMediaError(null);
     const dual = getProductDualPrices(p, activeRate);
@@ -378,65 +334,19 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
       };
 
       const editingItem = items.find((item) => item.id === editingId);
-      let sqlSaved = false;
-      let firestoreSaved = false;
-      let sqlError = '';
-      let firestoreError = '';
+      await saveProductToFirestore(
+        {
+          ...payload,
+          id: editingId || undefined,
+          slug: editingItem?.slug,
+        },
+        editingFirestoreId || editingItem?.firestoreId || editingItem?.slug || null
+      );
 
-      if (isVerifiedFirebaseAdmin()) {
-        try {
-          await saveProductToFirestore(
-            {
-              ...payload,
-              id: editingId || undefined,
-              slug: editingItem?.slug,
-            },
-            editingFirestoreId || editingItem?.firestoreId || editingItem?.slug || null
-          );
-          firestoreSaved = true;
-        } catch (fsErr: unknown) {
-          firestoreError =
-            fsErr instanceof Error ? fsErr.message : 'Cloud Firestore save failed.';
-        }
-      }
-
-      try {
-        const useSqlPut = Boolean(editingId && (editingSqlBacked || editingItem?.isSqlBacked));
-        const url = useSqlPut ? `/api/admin/products/${editingId}` : '/api/admin/products';
-        const method = useSqlPut ? 'PUT' : 'POST';
-        const res = await authFetch(
-          url,
-          {
-            method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          },
-          true
-        );
-        if (res.ok) {
-          sqlSaved = true;
-        } else {
-          const data = await res.json().catch(() => ({}));
-          sqlError = data.error || 'Could not save product to database.';
-        }
-      } catch (err: unknown) {
-        sqlError = err instanceof Error ? err.message : 'Backend database unreachable.';
-      }
-
-      if (!firestoreSaved && !sqlSaved) {
-        throw new Error(firestoreError || sqlError || 'Could not save product.');
-      }
-
-      if (firestoreSaved && sqlSaved) {
-        notify(
-          editingId ? 'Product updated in PostgreSQL & Cloud Firestore.' : 'Product created in PostgreSQL & Cloud Firestore.',
-          'success'
-        );
-      } else if (firestoreSaved) {
-        notify(editingId ? 'Product updated in Cloud Firestore.' : 'Product created in Cloud Firestore.', 'success');
-      } else {
-        notify(editingId ? 'Product updated.' : 'Product created.', 'success');
-      }
+      notify(
+        editingId ? 'Product updated in Cloud Firestore.' : 'Product created in Cloud Firestore.',
+        'success'
+      );
 
       setShowForm(false);
       await Promise.all([loadProducts(), refreshStorefront()]);
@@ -451,105 +361,28 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
 
   const handleToggleActive = async (p: AdminProductRow) => {
     const nextActive = !p.isActive;
-    let updated = false;
-
-    if (isVerifiedFirebaseAdmin()) {
-      try {
-        await saveProductToFirestore(
-          { ...p, isActive: nextActive },
-          p.firestoreId || p.slug
-        );
-        updated = true;
-      } catch {
-        // Fallback to SQL attempt below
-      }
-    }
-
-    if (p.isSqlBacked !== false) {
-      try {
-        const res = await authFetch(
-          `/api/admin/products/${p.id}`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ isActive: nextActive }),
-          },
-          true
-        );
-        if (res.ok) updated = true;
-      } catch {
-        // Ignore if SQL backend unavailable when Firestore updated
-      }
-    }
-
-    if (updated) {
+    try {
+      await saveProductToFirestore({ ...p, isActive: nextActive }, p.firestoreId || p.slug);
       await Promise.all([loadProducts(), refreshStorefront()]);
       notify(`Product ${nextActive ? 'activated' : 'deactivated'}.`, 'info');
-    } else {
+    } catch {
       notify('Unable to update product visibility.', 'error');
     }
   };
 
   const handleToggleFeatured = async (p: AdminProductRow) => {
     const nextFeatured = !p.isFeatured;
-    let updated = false;
-
-    if (isVerifiedFirebaseAdmin()) {
-      try {
-        await saveProductToFirestore(
-          { ...p, isFeatured: nextFeatured },
-          p.firestoreId || p.slug
-        );
-        updated = true;
-      } catch {
-        // Fallback to SQL attempt below
-      }
-    }
-
-    if (p.isSqlBacked !== false) {
-      try {
-        const res = await authFetch(
-          `/api/admin/products/${p.id}`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ isFeatured: nextFeatured }),
-          },
-          true
-        );
-        if (res.ok) updated = true;
-      } catch {
-        // Ignore if SQL backend unavailable when Firestore updated
-      }
-    }
-
-    if (updated) {
+    try {
+      await saveProductToFirestore({ ...p, isFeatured: nextFeatured }, p.firestoreId || p.slug);
       await Promise.all([loadProducts(), refreshStorefront()]);
+    } catch {
+      notify('Unable to update featured status.', 'error');
     }
   };
 
   const handleDelete = async (p: AdminProductRow) => {
-    let deleted = false;
-
-    if (isVerifiedFirebaseAdmin()) {
-      try {
-        await deleteProductFromFirestore(p.firestoreId || p.slug);
-        deleted = true;
-      } catch {
-        // Fallback to SQL delete
-      }
-    }
-
-    if (p.isSqlBacked !== false) {
-      try {
-        const res = await authFetch(`/api/admin/products/${p.id}`, { method: 'DELETE' }, true);
-        if (res.ok) deleted = true;
-      } catch {
-        // Ignore if SQL unavailable when Firestore deleted
-      }
-    }
-
-    if (deleted) {
+    try {
+      await deleteProductFromFirestore(p.firestoreId || p.slug);
       await Promise.allSettled([
         deleteFirebaseStorageMediaByUrl(p.imageUrl),
         deleteFirebaseStorageMediaByUrl(p.demoVideoUrl),
@@ -558,7 +391,7 @@ export function AdminProductsTab({ defaultOpenNew = false }: { defaultOpenNew?: 
       setConfirmDeleteId(null);
       notify('Product deleted.', 'info');
       await Promise.all([loadProducts(), refreshStorefront()]);
-    } else {
+    } catch {
       notify('Could not delete product.', 'error');
     }
   };

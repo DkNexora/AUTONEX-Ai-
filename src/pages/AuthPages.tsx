@@ -8,7 +8,7 @@ export function LoginPage() {
   const {
     loginCustomer,
     signInWithGoogle,
-    resetCustomerPasswordWithGoogle,
+    requestCustomerPasswordReset,
     customerAuthReady,
     isCustomerAuthenticated,
     adminAuthReady,
@@ -19,7 +19,6 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
-  const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,18 +76,13 @@ export function LoginPage() {
       setError('Please enter a valid account email address.');
       return;
     }
-    if (resetNewPassword.length < 6) {
-      setError('New password must be at least 6 characters long.');
-      return;
-    }
 
     setLoading(true);
     try {
-      const msg = await resetCustomerPasswordWithGoogle(resetNewPassword, resetEmail.trim());
+      const msg = await requestCustomerPasswordReset(resetEmail.trim());
       setResetMessage(msg);
-      setResetNewPassword('');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to verify and reset password.');
+      setError(err instanceof Error ? err.message : 'Unable to send password reset email.');
     } finally {
       setLoading(false);
     }
@@ -103,7 +97,7 @@ export function LoginPage() {
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
             {showForgotPassword
-              ? `Verify your Google email ownership to set a new ${settings.siteName} password.`
+              ? `Enter your email to receive a ${settings.siteName} password reset link.`
               : `Access your ${settings.siteName} orders, saved addresses, and profile.`}
           </p>
         </div>
@@ -135,20 +129,6 @@ export function LoginPage() {
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder-slate-500"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#172554] dark:text-slate-200">
-                New Password (min 6 chars)
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={resetNewPassword}
-                onChange={(e) => setResetNewPassword(e.target.value)}
-                placeholder="Enter new password"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] focus:border-[#2563EB] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder-slate-500"
-              />
-            </div>
 
             <button
               type="submit"
@@ -156,7 +136,7 @@ export function LoginPage() {
               className="btn-gradient flex w-full items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-60"
             >
               <KeyRound className="h-4 w-4" />
-              <span>{loading ? 'Verifying Google Email...' : 'Verify Google & Update Password'}</span>
+              <span>{loading ? 'Sending Reset Email...' : 'Send Password Reset Email'}</span>
             </button>
 
             <button

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, MessageCircle, Plus, X } from 'lucide-react';
-import { readJsonSafe, resolveApiUrl } from '../lib/assetUrl.ts';
+import { useApp } from '../context/AppContext.tsx';
+import { createCustomOrderInFirestore } from '../lib/firebase-store.ts';
 
 type CustomCategory =
   | 'n8n Workflow'
@@ -42,13 +43,14 @@ const EMPTY_FORM: CustomOrderFormState = {
   whatsappNumber: '',
 };
 
-const TARGET_WHATSAPP_NUMBER = '918908390970';
-
 function buildClientWhatsAppUrl(params: {
   orderNumber: string;
   category: string;
   form: CustomOrderFormState;
+  targetWhatsappNumber: string;
 }) {
+  const digits = params.targetWhatsappNumber.replace(/\D/g, '') || '918908390970';
+  const waNumber = digits.length === 10 ? `91${digits}` : digits;
   const message = [
     'NEW CUSTOM SERVICE ENQUIRY - AUTONEX AI',
     `Order ID: ${params.orderNumber}`,
@@ -63,11 +65,12 @@ function buildClientWhatsAppUrl(params: {
   ].join('\n');
   return {
     whatsappMessage: message,
-    whatsappUrl: `https://wa.me/${TARGET_WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`,
+    whatsappUrl: `https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`,
   };
 }
 
 export function CustomOrderSection() {
+  const { settings } = useApp();
   const [openForms, setOpenForms] = useState<Record<CustomCategory, boolean>>({
     'n8n Workflow': false,
     'Website Development': false,
@@ -174,44 +177,33 @@ export function CustomOrderSection() {
     setSubmitting((prev) => ({ ...prev, [category]: true }));
 
     try {
-      const res = await fetch(resolveApiUrl('/api/custom-orders'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category,
-          projectRequirements: current.projectRequirements.trim(),
-          budget: current.budget.trim(),
-          neededFeatures: current.neededFeatures.trim(),
-          companyName: current.companyName.trim(),
-          email: current.email.trim(),
-          mobileNumber: current.mobileNumber.trim(),
-          whatsappNumber: current.whatsappNumber.trim(),
-        }),
+      const { orderCode } = await createCustomOrderInFirestore({
+        fullName: current.companyName.trim(),
+        mobileNumber: current.mobileNumber.trim(),
+        whatsappNumber: current.whatsappNumber.trim(),
+        email: current.email.trim(),
+        category,
+        projectTitle: `${category} — ${current.companyName.trim()}`,
+        requirements: [
+          current.projectRequirements.trim(),
+          `Required Features: ${current.neededFeatures.trim()}`,
+        ].join('\n\n'),
+        budgetRange: current.budget.trim(),
+        deliveryDeadline: 'Standard Scope Timeline',
       });
-      const data = await readJsonSafe<{
-        order?: { orderNumber: string; category: string };
-        whatsappUrl?: string;
-        whatsappMessage?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok || !data.order) {
-        throw new Error(data.error || 'Failed to place order.');
-      }
-      const savedOrder = data.order;
 
-      const fallback = buildClientWhatsAppUrl({
-        orderNumber: savedOrder.orderNumber,
-        category: savedOrder.category,
+      const { whatsappUrl, whatsappMessage } = buildClientWhatsAppUrl({
+        orderNumber: orderCode,
+        category,
         form: current,
+        targetWhatsappNumber: settings.whatsappNumber,
       });
-      const whatsappUrl = data.whatsappUrl || fallback.whatsappUrl;
-      const whatsappMessage = data.whatsappMessage || fallback.whatsappMessage;
 
       setConfirmations((prev) => ({
         ...prev,
         [category]: {
-          orderNumber: savedOrder.orderNumber,
-          category: savedOrder.category,
+          orderNumber: orderCode,
+          category,
           whatsappUrl,
           whatsappMessage,
         },
@@ -324,7 +316,7 @@ export function CustomOrderSection() {
                           className="mt-3 inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
                         >
                           <MessageCircle className="h-4 w-4 shrink-0" />
-                          <span>Open WhatsApp (+91 8908390970)</span>
+                          <span>Open WhatsApp ({settings.contactPhone || '+91 8908390970'})</span>
                         </a>
                       </div>
                     </div>

@@ -3,6 +3,7 @@
   "appId": "1:381626307303:web:371f72eaaa7f81c825c842",
   "apiKey": "AIzaSyDwPf-loGTcm8obVv_ngcgIpjnPJkhYv00",
   "authDomain": "universal-mason-cdrm3.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-autonexai-0adaa8ae-9248-4897-9449-275276ce6791",
   "storageBucket": "universal-mason-cdrm3.firebasestorage.app",
   "messagingSenderId": "381626307303",
   "measurementId": "",

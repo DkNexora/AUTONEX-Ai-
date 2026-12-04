@@ -13,7 +13,10 @@ import {
 import { Link, useRouter } from '../lib/router.tsx';
 import { useApp } from '../context/AppContext.tsx';
 import { formatInr, formatUsd, getOrderDualPrices } from '../lib/currency.ts';
-import { readJsonSafe } from '../lib/assetUrl.ts';
+import {
+  fetchCustomerOrdersFromFirestore,
+  updateCustomerProfileInFirestore,
+} from '../lib/firebase-store.ts';
 import type { Order } from '../types.ts';
 
 function StatusIndicator({ status }: { status: string }) {
@@ -53,7 +56,6 @@ export function CustomerDashboardPage({ initialTab = 'profile' }: { initialTab?:
     user,
     customerAuthReady,
     isCustomerAuthenticated,
-    authFetch,
     refreshUserProfile,
     logoutCustomer,
     settings,
@@ -94,18 +96,17 @@ export function CustomerDashboardPage({ initialTab = 'profile' }: { initialTab?:
   }, [user]);
 
   const loadOrders = useCallback(async () => {
-    if (!isCustomerAuthenticated) return;
+    if (!isCustomerAuthenticated || !user?.uid) return;
     setLoadingOrders(true);
     try {
-      const res = await authFetch('/api/customer/orders');
-      if (res.ok) {
-        const data = await readJsonSafe<Order[]>(res);
-        setOrders(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchCustomerOrdersFromFirestore(user.uid);
+      setOrders(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load orders.', 'error');
     } finally {
       setLoadingOrders(false);
     }
-  }, [isCustomerAuthenticated, authFetch]);
+  }, [isCustomerAuthenticated, user?.uid, notify]);
 
   useEffect(() => {
     loadOrders();
@@ -155,16 +156,10 @@ export function CustomerDashboardPage({ initialTab = 'profile' }: { initialTab?:
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingProfile) return;
+    if (savingProfile || !user?.uid) return;
     setSavingProfile(true);
     try {
-      const res = await authFetch('/api/customer/profile', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(profileForm),
-      });
-      const data = await readJsonSafe<{ error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not update profile.');
+      await updateCustomerProfileInFirestore(user.uid, profileForm);
       await refreshUserProfile();
       notify('Profile and address details saved.', 'success');
     } catch (err: unknown) {

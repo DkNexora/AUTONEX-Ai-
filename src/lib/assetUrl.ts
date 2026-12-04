@@ -1,8 +1,7 @@
 const ENV = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
-const API_BASE = (ENV.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
 /**
- * Returns the deployment base path prefix without a trailing slash (e.g. '' or '/my-repo').
+ * Returns the deployment base path prefix without a trailing slash (e.g. '' or '/AUTONEX-Ai-').
  */
 export function getAppBasePath(): string {
   const viteBase = (ENV.BASE_URL || '/').trim();
@@ -46,20 +45,14 @@ export function getAppBasePath(): string {
 }
 
 /**
- * Resolves static asset and upload URLs so they work both at root '/' and GitHub Pages subpaths '/<repo>/'.
+ * Resolves static asset URLs so they work both at root '/' and GitHub Pages subpaths '/<repo>/'.
+ * External Firebase Storage URLs and HTTPS URLs are returned verbatim.
  */
 export function resolveAssetUrl(url: string | null | undefined): string {
   if (!url) return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
   if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
-
-  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
-    const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-    if (API_BASE) return `${API_BASE}${normalized}`;
-    const base = getAppBasePath();
-    return `${base}${normalized}`;
-  }
 
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('src/assets/')) {
     const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
@@ -75,28 +68,4 @@ export function resolveAssetUrl(url: string | null | undefined): string {
   }
 
   return trimmed;
-}
-
-/**
- * Resolves API request URLs; supports optional VITE_API_BASE_URL for static frontends.
- */
-export function resolveApiUrl(url: string): string {
-  if (!API_BASE || !url.startsWith('/')) return url;
-  return `${API_BASE}${url}`;
-}
-
-/**
- * Safely parses JSON from an HTTP response without crashing on HTML 404/SPA pages.
- */
-export async function readJsonSafe<T = Record<string, unknown>>(res: Response): Promise<T> {
-  const ct = res.headers.get('content-type') || '';
-  if (!ct.includes('application/json')) {
-    return {
-      error:
-        res.status === 404 || res.status === 405
-          ? 'Backend server is unavailable on this static host. Configure VITE_API_BASE_URL or contact us via WhatsApp.'
-          : 'Unexpected non-JSON response from server.',
-    } as T;
-  }
-  return (await res.json().catch(() => ({}))) as T;
 }

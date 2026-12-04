@@ -2,12 +2,11 @@
   "entities": {
     "AdminAccount": {
       "title": "AdminAccount",
-      "description": "Authorized AUTONEX AI administrator identity verified via Google Sign-In.",
+      "description": "Authorized AUTONEX AI administrator identity verified via Firebase Auth.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID of the administrator.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -15,239 +14,324 @@
         "email": {
           "type": "string",
           "format": "email",
-          "description": "Verified administrator email address.",
           "minLength": 3,
           "maxLength": 200
         },
         "fullName": {
           "type": "string",
-          "description": "Display name of the administrator.",
           "maxLength": 150
         },
         "role": {
           "type": "string",
-          "enum": ["admin"],
-          "description": "Trusted administrator role marker."
+          "enum": ["admin"]
         },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the admin record was created."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the admin record was last updated."
-        }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "fullName", "role", "createdAt", "updatedAt"]
+    },
+    "WebsiteSettings": {
+      "title": "WebsiteSettings",
+      "description": "Global storefront branding, WhatsApp routing, exchange rate, and hero video configuration.",
+      "type": "object",
+      "properties": {
+        "siteName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 1500 },
+        "primaryColor": { "type": "string", "maxLength": 40 },
+        "secondaryColor": { "type": "string", "maxLength": 40 },
+        "accentColor": { "type": "string", "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "contactAddress": { "type": "string", "maxLength": 300 },
+        "heroHeadline": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "heroSubtitle": { "type": "string", "maxLength": 1000 },
+        "heroVideoUrl": { "type": "string", "maxLength": 1500 },
+        "heroVideoFileName": { "type": "string", "maxLength": 260 },
+        "heroVideoSize": { "type": "integer" },
+        "heroMobileVideoUrl": { "type": "string", "maxLength": 1500 },
+        "heroMobileVideoFileName": { "type": "string", "maxLength": 260 },
+        "heroMobileVideoSize": { "type": "integer" },
+        "heroPosterUrl": { "type": "string", "maxLength": 1500 },
+        "heroVideoAutoplay": { "type": "boolean" },
+        "heroVideoLoop": { "type": "boolean" },
+        "heroVideoMuted": { "type": "boolean" },
+        "showPromoBanner": { "type": "boolean" },
+        "showVideoBanner": { "type": "boolean" },
+        "showFeaturedSection": { "type": "boolean" },
+        "showMonthlyOffersSection": { "type": "boolean" },
+        "showTestimonialsSection": { "type": "boolean" },
+        "footerDescription": { "type": "string", "maxLength": 1000 },
+        "socialLinks": { "type": "object" },
+        "usdToInrRate": { "type": "number" },
+        "exchangeRateSource": { "type": "string", "enum": ["auto", "manual"] },
+        "exchangeRateUpdatedAt": { "type": ["string", "null"], "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "siteName", "logoUrl", "primaryColor", "secondaryColor", "accentColor",
+        "whatsappNumber", "contactEmail", "contactPhone", "contactAddress",
+        "heroHeadline", "heroSubtitle", "heroVideoUrl", "heroVideoFileName",
+        "heroVideoSize", "heroMobileVideoUrl", "heroMobileVideoFileName",
+        "heroMobileVideoSize", "heroPosterUrl", "heroVideoAutoplay",
+        "heroVideoLoop", "heroVideoMuted", "showPromoBanner", "showVideoBanner",
+        "showFeaturedSection", "showMonthlyOffersSection", "showTestimonialsSection",
+        "footerDescription", "socialLinks", "usdToInrRate", "exchangeRateSource",
+        "exchangeRateUpdatedAt", "updatedAt"
+      ]
     },
     "Category": {
       "title": "Category",
       "description": "Digital product category in the AUTONEX AI catalog.",
       "type": "object",
       "properties": {
+        "numericId": { "type": "integer" },
         "slug": {
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "imageUrl": {
-          "type": "string",
-          "maxLength": 1500
-        },
-        "displayOrder": {
-          "type": "integer"
-        },
-        "isActive": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "displayOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["slug", "name", "description", "imageUrl", "displayOrder", "isActive", "createdAt", "updatedAt"]
+      "required": ["numericId", "slug", "name", "description", "imageUrl", "displayOrder", "isActive", "createdAt", "updatedAt"]
     },
     "Product": {
       "title": "Product",
-      "description": "Digital product listing (n8n workflows, websites, apps, presentations) synced with Cloud Firestore and Firebase Storage.",
+      "description": "Digital product listing synced with Cloud Firestore and Firebase Storage.",
       "type": "object",
       "properties": {
-        "numericId": {
-          "type": "integer",
-          "description": "Stable numeric identifier mapped to storefront and order routes."
-        },
+        "numericId": { "type": "integer" },
         "slug": {
           "type": "string",
           "minLength": 1,
           "maxLength": 140,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "title": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 200
-        },
-        "category": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "description": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 10000
-        },
-        "baseCurrency": {
-          "type": "string",
-          "enum": ["USD", "INR"]
-        },
-        "originalPrice": {
-          "type": "number"
-        },
-        "discountedPrice": {
-          "type": "number"
-        },
-        "originalPriceUsd": {
-          "type": "number"
-        },
-        "discountedPriceUsd": {
-          "type": "number"
-        },
-        "discountPercentage": {
-          "type": "integer"
-        },
-        "imageUrl": {
-          "type": "string",
-          "maxLength": 1500
-        },
-        "demoVideoUrl": {
-          "type": "string",
-          "maxLength": 1500
-        },
-        "demoVideoPosterUrl": {
-          "type": "string",
-          "maxLength": 1500
-        },
-        "demoVideoFileName": {
-          "type": "string",
-          "maxLength": 260
-        },
-        "demoVideoSize": {
-          "type": "integer"
-        },
-        "demoPreviewUrl": {
-          "type": "string",
-          "maxLength": 1500
-        },
-        "features": {
-          "type": "array",
-          "description": "Bounded feature highlights (max 30 items)."
-        },
-        "slideCount": {
-          "type": "integer",
-          "description": "Optional slide count for presentation products."
-        },
-        "deliveryTime": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "isActive": {
-          "type": "boolean"
-        },
-        "isFeatured": {
-          "type": "boolean"
-        },
-        "isNewArrival": {
-          "type": "boolean"
-        },
-        "isBestSeller": {
-          "type": "boolean"
-        },
-        "offerStartDate": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "offerEndDate": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "offerStartTime": {
-          "type": "string",
-          "maxLength": 20
-        },
-        "offerEndTime": {
-          "type": "string",
-          "maxLength": 20
-        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "baseCurrency": { "type": "string", "enum": ["USD", "INR"] },
+        "originalPrice": { "type": "number" },
+        "discountedPrice": { "type": "number" },
+        "originalPriceUsd": { "type": "number" },
+        "discountedPriceUsd": { "type": "number" },
+        "discountPercentage": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "demoVideoUrl": { "type": "string", "maxLength": 1500 },
+        "demoVideoPosterUrl": { "type": "string", "maxLength": 1500 },
+        "demoVideoFileName": { "type": "string", "maxLength": 260 },
+        "demoVideoSize": { "type": "integer" },
+        "demoPreviewUrl": { "type": "string", "maxLength": 1500 },
+        "features": { "type": "array" },
+        "slideCount": { "type": ["integer", "null"] },
+        "deliveryTime": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "isBestSeller": { "type": "boolean" },
+        "offerStartDate": { "type": "string", "maxLength": 40 },
+        "offerEndDate": { "type": "string", "maxLength": 40 },
+        "offerStartTime": { "type": "string", "maxLength": 20 },
+        "offerEndTime": { "type": "string", "maxLength": 20 },
         "updatedByUid": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "numericId",
-        "slug",
-        "title",
-        "category",
-        "description",
-        "baseCurrency",
-        "originalPrice",
-        "discountedPrice",
-        "originalPriceUsd",
-        "discountedPriceUsd",
-        "discountPercentage",
-        "imageUrl",
-        "demoVideoUrl",
-        "demoVideoPosterUrl",
-        "demoVideoFileName",
-        "demoVideoSize",
-        "demoPreviewUrl",
-        "features",
-        "deliveryTime",
-        "isActive",
-        "isFeatured",
-        "isNewArrival",
-        "isBestSeller",
-        "offerStartDate",
-        "offerEndDate",
-        "offerStartTime",
-        "offerEndTime",
-        "updatedByUid",
-        "createdAt",
-        "updatedAt"
+        "numericId", "slug", "title", "category", "description", "baseCurrency",
+        "originalPrice", "discountedPrice", "originalPriceUsd", "discountedPriceUsd",
+        "discountPercentage", "imageUrl", "demoVideoUrl", "demoVideoPosterUrl",
+        "demoVideoFileName", "demoVideoSize", "demoPreviewUrl", "features",
+        "deliveryTime", "isActive", "isFeatured", "isNewArrival", "isBestSeller",
+        "offerStartDate", "offerEndDate", "offerStartTime", "offerEndTime",
+        "updatedByUid", "createdAt", "updatedAt"
       ]
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Responsive homepage hero/promotional banner.",
+      "type": "object",
+      "properties": {
+        "numericId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "tabletImageUrl": { "type": "string", "maxLength": 1500 },
+        "mobileImageUrl": { "type": "string", "maxLength": 1500 },
+        "buttonText": { "type": "string", "maxLength": 80 },
+        "buttonLink": { "type": "string", "maxLength": 500 },
+        "displayDuration": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "bannerType": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numericId", "title", "subtitle", "imageUrl", "tabletImageUrl",
+        "mobileImageUrl", "buttonText", "buttonLink", "displayDuration",
+        "startDate", "endDate", "isActive", "bannerType", "createdAt", "updatedAt"
+      ]
+    },
+    "MonthlyOffer": {
+      "title": "MonthlyOffer",
+      "description": "Scheduled storefront promotional offer.",
+      "type": "object",
+      "properties": {
+        "numericId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 1000 },
+        "discountPercentage": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "endTime": { "type": "string", "maxLength": 20 },
+        "bannerImageUrl": { "type": "string", "maxLength": 1500 },
+        "targetCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numericId", "title", "subtitle", "discountPercentage", "startDate",
+        "endDate", "startTime", "endTime", "bannerImageUrl", "targetCategory",
+        "isActive", "createdAt", "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Customer profile & saved delivery details keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "numericId": { "type": "integer" },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "fullName": { "type": "string", "maxLength": 150 },
+        "mobileNumber": { "type": "string", "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "fullAddress": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 120 },
+        "pinCode": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["customer"] },
+        "isBlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numericId", "uid", "email", "fullName", "mobileNumber", "whatsappNumber",
+        "fullAddress", "city", "state", "pinCode", "role", "isBlocked",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer digital product order record with dual currency pricing and fulfillment status.",
+      "type": "object",
+      "properties": {
+        "numericId": { "type": "integer" },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "userUid": { "type": ["string", "null"] },
+        "productId": { "type": ["integer", "null"] },
+        "productTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "productCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "productPrice": { "type": "number" },
+        "productPriceInr": { "type": "number" },
+        "productPriceUsd": { "type": "number" },
+        "exchangeRateUsed": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "mobileNumber": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "fullAddress": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 120 },
+        "pinCode": { "type": "string", "maxLength": 20 },
+        "additionalRequirements": { "type": "string", "maxLength": 2000 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Confirmed", "In Progress", "Completed", "Cancelled"]
+        },
+        "adminNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numericId", "orderNumber", "userUid", "productId", "productTitle", "productCategory",
+        "productPrice", "productPriceInr", "productPriceUsd",
+        "exchangeRateUsed", "paidAmount", "fullName", "mobileNumber",
+        "whatsappNumber", "email", "fullAddress", "city", "state", "pinCode",
+        "additionalRequirements", "status", "adminNotes", "createdAt", "updatedAt"
+      ]
+    },
+    "CustomOrder": {
+      "title": "CustomOrder",
+      "description": "Tailored automation, website, app, or presentation custom order inquiry.",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "mobileNumber": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "projectTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "requirements": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "budgetRange": { "type": "string", "maxLength": 100 },
+        "deliveryDeadline": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["Pending", "In Review", "Quoted", "Completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderCode", "fullName", "mobileNumber", "whatsappNumber", "email",
+        "category", "projectTitle", "requirements", "budgetRange",
+        "deliveryDeadline", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Public contact form inquiry.",
+      "type": "object",
+      "properties": {
+        "numericId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "mobile": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["numericId", "name", "email", "mobile", "subject", "message", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminAccount" },
-      "description": "Verified administrator accounts used to authorize catalog and media mutations."
+      "description": "Verified administrator accounts."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WebsiteSettings" },
+      "description": "Global storefront settings document ('site')."
     },
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
@@ -255,7 +339,31 @@
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "AUTONEX AI digital products synced between Cloud Firestore, Firebase Storage, and Admin Console."
+      "description": "AUTONEX AI digital products."
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/Banner" },
+      "description": "Responsive homepage hero/promotional banners."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/MonthlyOffer" },
+      "description": "Scheduled storefront promotional offers."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Customer profiles keyed by Firebase Auth UID."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer digital product orders."
+    },
+    "/customOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomOrder" },
+      "description": "Custom project requirement submissions."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Contact page inquiries."
     }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   RefreshCw,
@@ -12,8 +12,15 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { formatInr, formatUsd, getOrderDualPrices } from '../../lib/currency.ts';
 import {
+  fetchAdminCustomersWithOrdersFromFirestore,
+  refreshLiveUsdToInrRateInFirestore,
+  saveWebsiteSettingsToFirestore,
+  toggleCustomerBlockInFirestore,
+} from '../../lib/firebase-store.ts';
+import {
   VIDEO_SPECS,
   checkRecommendedDimensions,
+  deleteFirebaseStorageMediaByUrl,
   formatFileSize,
   inspectImageFile,
   inspectVideoFile,
@@ -24,7 +31,7 @@ import {
 import type { AdminCustomerRecord, WebsiteSettings } from '../../types.ts';
 
 export function AdminCustomersTab() {
-  const { authFetch, notify, settings } = useApp();
+  const { notify, settings } = useApp();
   const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -33,37 +40,41 @@ export function AdminCustomersTab() {
   const loadCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-      const res = await authFetch(`/api/admin/customers${qs}`, {}, true);
-      if (res.ok) {
-        const data = await res.json();
-        setCustomers(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchAdminCustomersWithOrdersFromFirestore();
+      setCustomers(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load customers.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch, search]);
+  }, [notify]);
 
   useEffect(() => {
     loadCustomers();
   }, [loadCustomers]);
 
-  const toggleBlock = async (c: AdminCustomerRecord) => {
-    const res = await authFetch(
-      `/api/admin/customers/${c.id}`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isBlocked: !c.isBlocked }),
-      },
-      true
+  const filteredCustomers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      (c) =>
+        (c.fullName || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.mobileNumber || '').toLowerCase().includes(q) ||
+        (c.whatsappNumber || '').toLowerCase().includes(q)
     );
-    if (res.ok) {
+  }, [customers, search]);
+
+  const toggleBlock = async (c: AdminCustomerRecord) => {
+    try {
+      await toggleCustomerBlockInFirestore(c.uid, !c.isBlocked);
       notify(`Account ${!c.isBlocked ? 'blocked' : 'unblocked'}.`, 'info');
       await loadCustomers();
-      if (selected?.id === c.id) {
+      if (selected?.uid === c.uid) {
         setSelected({ ...selected, isBlocked: !c.isBlocked });
       }
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not update customer status.', 'error');
     }
   };
 
@@ -95,9 +106,9 @@ export function AdminCustomersTab() {
             <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
               Loading customers...
             </div>
-          ) : customers.length === 0 ? (
+          ) : filteredCustomers.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No registered customers yet.
+              No matching customers found.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -111,7 +122,7 @@ export function AdminCustomersTab() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {customers.map((c) => (
+                  {filteredCustomers.map((c) => (
                     <tr
                       key={c.id}
                       onClick={() => setSelected(c)}
@@ -256,9 +267,7 @@ export function AdminCustomersTab() {
 type SettingsSlot = 'logo' | 'video' | 'mobile_video' | 'poster';
 
 export function AdminSettingsTab() {
-  const { settings, authFetch, refreshStorefront, notify, adminToken, customerToken, user } =
-    useApp();
-  const uploadToken = adminToken || (user?.role === 'admin' ? customerToken : null);
+  const { settings, refreshStorefront, notify } = useApp();
 
   const [form, setForm] = useState<WebsiteSettings>(settings);
   const [saving, setSaving] = useState(false);
@@ -277,12 +286,13 @@ export function AdminSettingsTab() {
     setRefreshingRate(true);
     setErrorMsg(null);
     try {
-      const res = await authFetch('/api/admin/exchange-rate/refresh', { method: 'POST' }, true);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not fetch live USD to INR rate.');
-      setForm(data);
+      const updated = await refreshLiveUsdToInrRateInFirestore();
+      setForm(updated);
       await refreshStorefront();
-      notify(`Live exchange rate updated: 1 USD = ₹${Number(data.usdToInrRate).toFixed(2)}`, 'success');
+      notify(
+        `Live exchange rate updated: 1 USD = ₹${Number(updated.usdToInrRate).toFixed(2)}`,
+        'success'
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to refresh live rate.';
       setErrorMsg(msg);
@@ -303,10 +313,8 @@ export function AdminSettingsTab() {
     progress.poster !== null;
 
   const cleanupUnsavedUpload = async (url?: string) => {
-    if (!url || !url.startsWith('/uploads/')) return;
-    await authFetch(`/api/admin/upload?url=${encodeURIComponent(url)}`, { method: 'DELETE' }, true).catch(
-      () => {}
-    );
+    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
+    await deleteFirebaseStorageMediaByUrl(url);
   };
 
   const handleUpload = async (file: File, field: SettingsSlot) => {
@@ -355,7 +363,7 @@ export function AdminSettingsTab() {
       const result = await uploadMediaWithProgress({
         file,
         kind: isVideo ? 'video' : 'image',
-        token: uploadToken,
+        folder: 'site',
         onProgress: (pct) => setProgress((p) => ({ ...p, [field]: pct })),
       });
 
@@ -405,17 +413,7 @@ export function AdminSettingsTab() {
     setSaving(true);
     setErrorMsg(null);
     try {
-      const res = await authFetch(
-        '/api/admin/settings',
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(form),
-        },
-        true
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not save settings.');
+      await saveWebsiteSettingsToFirestore(form);
       await refreshStorefront();
       notify('Website settings and video banner updated.', 'success');
     } catch (err: unknown) {

@@ -17,7 +17,8 @@ import { ProductCard } from '../components/ProductCard.tsx';
 import { CountdownTimer } from '../components/CountdownTimer.tsx';
 import { MediaVideoPlayer } from '../components/MediaVideoPlayer.tsx';
 import { CustomOrderSection } from '../components/CustomOrderSection.tsx';
-import { readJsonSafe, resolveApiUrl, resolveAssetUrl } from '../lib/assetUrl.ts';
+import { resolveAssetUrl } from '../lib/assetUrl.ts';
+import { createContactMessageInFirestore } from '../lib/firebase-store.ts';
 
 const CATEGORIES = [
   {
@@ -180,13 +181,7 @@ export function HomePage() {
     if (sendingContact) return;
     setSendingContact(true);
     try {
-      const res = await fetch(resolveApiUrl('/api/contact'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(contactForm),
-      });
-      const data = await readJsonSafe<{ error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not submit inquiry.');
+      await createContactMessageInFirestore(contactForm);
       notify('Your message has been received. Our team will respond shortly.', 'success');
       setContactForm({
         name: '',

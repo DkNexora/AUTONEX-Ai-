@@ -33,7 +33,6 @@ jobs:
       - name: Build static site
         env:
           VITE_BASE_PATH: /AUTONEX-Ai-/
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://autonex-ai-1.onrender.com' }}
         run: npm run build
 
       - name: Setup Pages

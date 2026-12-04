@@ -12,8 +12,17 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
+  deleteBannerFromFirestore,
+  deleteOfferFromFirestore,
+  fetchAdminBannersFromFirestore,
+  fetchAdminOffersFromFirestore,
+  saveBannerToFirestore,
+  saveOfferToFirestore,
+} from '../../lib/firebase-store.ts';
+import {
   BANNER_SPECS,
   checkRecommendedDimensions,
+  deleteFirebaseStorageMediaByUrl,
   inspectImageFile,
   uploadMediaWithProgress,
   validateImageFileBeforeUpload,
@@ -50,13 +59,13 @@ const EMPTY_BANNER_FORM = {
 };
 
 export function AdminBannersTab() {
-  const { authFetch, refreshStorefront, notify, adminToken, customerToken, user } = useApp();
-  const uploadToken = adminToken || (user?.role === 'admin' ? customerToken : null);
+  const { refreshStorefront, notify } = useApp();
 
-  const [banners, setBanners] = useState<Banner[]>([]);
+  const [banners, setBanners] = useState<Array<Banner & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingFirestoreId, setEditingFirestoreId] = useState<string | null>(null);
   const [mobileSpecKey, setMobileSpecKey] = useState<'mobile' | 'mobile_full'>('mobile');
   const [previewViewport, setPreviewViewport] = useState<BannerSlot>('desktop');
   const [progress, setProgress] = useState<Record<BannerSlot, number | null>>({
@@ -80,25 +89,22 @@ export function AdminBannersTab() {
   const loadBanners = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/admin/banners', {}, true);
-      if (res.ok) {
-        const data = await res.json();
-        setBanners(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchAdminBannersFromFirestore();
+      setBanners(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load banners.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch]);
+  }, [notify]);
 
   useEffect(() => {
     loadBanners();
   }, [loadBanners]);
 
   const cleanupUnsavedUpload = async (url: string) => {
-    if (!url || !url.startsWith('/uploads/')) return;
-    await authFetch(`/api/admin/upload?url=${encodeURIComponent(url)}`, { method: 'DELETE' }, true).catch(
-      () => {}
-    );
+    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
+    await deleteFirebaseStorageMediaByUrl(url);
   };
 
   const handleUpload = async (file: File, slot: BannerSlot) => {
@@ -132,7 +138,7 @@ export function AdminBannersTab() {
       const result = await uploadMediaWithProgress({
         file,
         kind: 'image',
-        token: uploadToken,
+        folder: 'banners',
         onProgress: (pct) => setProgress((prev) => ({ ...prev, [slot]: pct })),
       });
 
@@ -181,14 +187,16 @@ export function AdminBannersTab() {
 
   const openNew = () => {
     setEditingId(null);
+    setEditingFirestoreId(null);
     setForm(EMPTY_BANNER_FORM);
     setDimWarnings({});
     setBannerError(null);
     setShowForm(true);
   };
 
-  const openEdit = (b: Banner) => {
+  const openEdit = (b: Banner & { firestoreId?: string }) => {
     setEditingId(b.id);
+    setEditingFirestoreId(b.firestoreId || `banner-${b.id}`);
     setDimWarnings({});
     setBannerError(null);
     setForm({
@@ -214,22 +222,15 @@ export function AdminBannersTab() {
     setSaving(true);
     setBannerError(null);
     try {
-      const url = editingId ? `/api/admin/banners/${editingId}` : '/api/admin/banners';
-      const method = editingId ? 'PUT' : 'POST';
-      const res = await authFetch(
-        url,
-        {
-          method,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(form),
-        },
-        true
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not save banner.');
+      await saveBannerToFirestore({
+        ...form,
+        id: editingId || undefined,
+        firestoreId: editingFirestoreId || undefined,
+      });
       notify(editingId ? 'Banner updated.' : 'Banner created.', 'success');
       setShowForm(false);
       setEditingId(null);
+      setEditingFirestoreId(null);
       setForm(EMPTY_BANNER_FORM);
       await Promise.all([loadBanners(), refreshStorefront()]);
     } catch (err: unknown) {
@@ -241,26 +242,31 @@ export function AdminBannersTab() {
     }
   };
 
-  const toggleActive = async (b: Banner) => {
-    const res = await authFetch(
-      `/api/admin/banners/${b.id}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive: !b.isActive }),
-      },
-      true
-    );
-    if (res.ok) {
+  const toggleActive = async (b: Banner & { firestoreId?: string }) => {
+    try {
+      await saveBannerToFirestore({
+        ...b,
+        isActive: !b.isActive,
+        firestoreId: b.firestoreId || `banner-${b.id}`,
+      });
       await Promise.all([loadBanners(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not update banner.', 'error');
     }
   };
 
-  const handleDelete = async (id: number) => {
-    const res = await authFetch(`/api/admin/banners/${id}`, { method: 'DELETE' }, true);
-    if (res.ok) {
+  const handleDelete = async (b: Banner & { firestoreId?: string }) => {
+    try {
+      await deleteBannerFromFirestore(b.firestoreId || `banner-${b.id}`);
+      await Promise.allSettled([
+        deleteFirebaseStorageMediaByUrl(b.imageUrl),
+        deleteFirebaseStorageMediaByUrl(b.tabletImageUrl || ''),
+        deleteFirebaseStorageMediaByUrl(b.mobileImageUrl || ''),
+      ]);
       notify('Banner deleted.', 'info');
       await Promise.all([loadBanners(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not delete banner.', 'error');
     }
   };
 
@@ -774,7 +780,7 @@ export function AdminBannersTab() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(b.id)}
+                      onClick={() => handleDelete(b)}
                       aria-label={`Delete banner ${b.title}`}
                       className="rounded border border-slate-200 p-1.5 text-slate-600 hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-700 dark:hover:text-red-400"
                     >
@@ -792,8 +798,8 @@ export function AdminBannersTab() {
 }
 
 export function AdminOffersTab() {
-  const { authFetch, refreshStorefront, notify } = useApp();
-  const [offers, setOffers] = useState<MonthlyOffer[]>([]);
+  const { refreshStorefront, notify } = useApp();
+  const [offers, setOffers] = useState<Array<MonthlyOffer & { firestoreId?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
 
@@ -816,15 +822,14 @@ export function AdminOffersTab() {
   const loadOffers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/admin/offers', {}, true);
-      if (res.ok) {
-        const data = await res.json();
-        setOffers(Array.isArray(data) ? data : []);
-      }
+      const data = await fetchAdminOffersFromFirestore();
+      setOffers(data);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Unable to load offers.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [authFetch]);
+  }, [notify]);
 
   useEffect(() => {
     loadOffers();
@@ -832,42 +837,36 @@ export function AdminOffersTab() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch(
-      '/api/admin/offers',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      },
-      true
-    );
-    if (res.ok) {
+    try {
+      await saveOfferToFirestore(form);
       notify('Monthly offer scheduled.', 'success');
       setShowForm(false);
       await Promise.all([loadOffers(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not schedule offer.', 'error');
     }
   };
 
-  const toggleOffer = async (o: MonthlyOffer) => {
-    const res = await authFetch(
-      `/api/admin/offers/${o.id}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive: !o.isActive }),
-      },
-      true
-    );
-    if (res.ok) {
+  const toggleOffer = async (o: MonthlyOffer & { firestoreId?: string }) => {
+    try {
+      await saveOfferToFirestore({
+        ...o,
+        isActive: !o.isActive,
+        firestoreId: o.firestoreId || `offer-${o.id}`,
+      });
       await Promise.all([loadOffers(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not update offer.', 'error');
     }
   };
 
-  const deleteOffer = async (id: number) => {
-    const res = await authFetch(`/api/admin/offers/${id}`, { method: 'DELETE' }, true);
-    if (res.ok) {
+  const deleteOffer = async (o: MonthlyOffer & { firestoreId?: string }) => {
+    try {
+      await deleteOfferFromFirestore(o.firestoreId || `offer-${o.id}`);
       notify('Offer removed.', 'info');
       await Promise.all([loadOffers(), refreshStorefront()]);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Could not delete offer.', 'error');
     }
   };
 
@@ -1063,7 +1062,7 @@ export function AdminOffersTab() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteOffer(o.id)}
+                  onClick={() => deleteOffer(o)}
                   aria-label={`Delete offer ${o.title}`}
                   className="rounded border border-slate-200 p-2 text-slate-600 hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-700 dark:hover:text-red-400"
                 >

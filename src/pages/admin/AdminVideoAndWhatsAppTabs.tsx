@@ -6,16 +6,23 @@ import {
   MessageCircle,
   Monitor,
   Save,
-  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { updateProfile } from 'firebase/auth';
 import { useApp } from '../../context/AppContext.tsx';
 import { MediaVideoPlayer } from '../../components/MediaVideoPlayer.tsx';
+import { auth } from '../../lib/firebase.ts';
+import {
+  fetchAdminProfileFromFirestore,
+  saveWebsiteSettingsToFirestore,
+  updateAdminProfileInFirestore,
+} from '../../lib/firebase-store.ts';
 import {
   VIDEO_SPECS,
   checkRecommendedDimensions,
+  deleteFirebaseStorageMediaByUrl,
   formatFileSize,
   inspectImageFile,
   inspectVideoFile,
@@ -27,9 +34,7 @@ import {
 type VideoUploadSlot = 'desktop' | 'mobile' | 'poster';
 
 export function AdminVideoBannerTab() {
-  const { settings, authFetch, refreshStorefront, notify, adminToken, customerToken, user } =
-    useApp();
-  const uploadToken = adminToken || (user?.role === 'admin' ? customerToken : null);
+  const { settings, refreshStorefront, notify } = useApp();
 
   const [form, setForm] = useState({
     showVideoBanner: settings.showVideoBanner,
@@ -77,10 +82,8 @@ export function AdminVideoBannerTab() {
     uploadProgress.poster !== null;
 
   const cleanupUnsavedUpload = async (url: string) => {
-    if (!url || !url.startsWith('/uploads/')) return;
-    await authFetch(`/api/admin/upload?url=${encodeURIComponent(url)}`, { method: 'DELETE' }, true).catch(
-      () => {}
-    );
+    if (!url || !url.includes('firebasestorage.googleapis.com')) return;
+    await deleteFirebaseStorageMediaByUrl(url);
   };
 
   const handleVideoUpload = async (file: File, slot: 'desktop' | 'mobile') => {
@@ -108,7 +111,7 @@ export function AdminVideoBannerTab() {
       const result = await uploadMediaWithProgress({
         file,
         kind: 'video',
-        token: uploadToken,
+        folder: 'site',
         onProgress: (pct) => setUploadProgress((prev) => ({ ...prev, [slot]: pct })),
       });
 
@@ -169,7 +172,7 @@ export function AdminVideoBannerTab() {
       const result = await uploadMediaWithProgress({
         file,
         kind: 'image',
-        token: uploadToken,
+        folder: 'site',
         onProgress: (pct) => setUploadProgress((prev) => ({ ...prev, poster: pct })),
       });
       if (form.heroPosterUrl && form.heroPosterUrl !== result.url) {
@@ -219,17 +222,7 @@ export function AdminVideoBannerTab() {
     setSaving(true);
     setSlotError(null);
     try {
-      const res = await authFetch(
-        '/api/admin/settings',
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(form),
-        },
-        true
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not publish video banner.');
+      await saveWebsiteSettingsToFirestore(form);
       await refreshStorefront();
       notify('Homepage video banner published and live.', 'success');
     } catch (err: unknown) {
@@ -686,7 +679,7 @@ export function AdminVideoBannerTab() {
 }
 
 export function AdminWhatsAppTab() {
-  const { settings, authFetch, refreshStorefront, notify } = useApp();
+  const { settings, refreshStorefront, notify } = useApp();
   const [whatsappNumber, setWhatsappNumber] = useState(settings.whatsappNumber);
   const [contactPhone, setContactPhone] = useState(settings.contactPhone);
   const [saving, setSaving] = useState(false);
@@ -701,16 +694,7 @@ export function AdminWhatsAppTab() {
     if (saving) return;
     setSaving(true);
     try {
-      const res = await authFetch(
-        '/api/admin/settings',
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ whatsappNumber, contactPhone }),
-        },
-        true
-      );
-      if (!res.ok) throw new Error('Could not update WhatsApp settings.');
+      await saveWebsiteSettingsToFirestore({ whatsappNumber, contactPhone });
       await refreshStorefront();
       notify('WhatsApp settings updated across all products and order pages.', 'success');
     } catch (err: unknown) {
@@ -805,49 +789,56 @@ export function AdminWhatsAppTab() {
 }
 
 export function AdminProfileTab() {
-  const { authFetch, notify } = useApp();
-  const [adminName, setAdminName] = useState('');
-  const [adminEmail, setAdminEmail] = useState('');
-  const [envPasscodeManaged, setEnvPasscodeManaged] = useState(false);
+  const { user, changeAdminPassword, refreshUserProfile, notify } = useApp();
+  const [adminName, setAdminName] = useState(user?.fullName || '');
+  const [adminEmail, setAdminEmail] = useState(user?.email || '');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    authFetch('/api/admin/profile', {}, true)
-      .then((res) => res.json())
+    let active = true;
+    const uid = user?.uid || auth?.currentUser?.uid || '';
+    if (!uid) {
+      setLoading(false);
+      return;
+    }
+    fetchAdminProfileFromFirestore(uid)
       .then((data) => {
-        if (data.adminName) setAdminName(data.adminName);
-        if (data.adminEmail) setAdminEmail(data.adminEmail);
-        setEnvPasscodeManaged(Boolean(data.envPasscodeManaged));
+        if (!active) return;
+        setAdminName(data.fullName);
+        setAdminEmail(data.email);
       })
-      .finally(() => setLoading(false));
-  }, [authFetch]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.uid]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
+    const uid = user?.uid || auth?.currentUser?.uid || '';
+    if (!uid) {
+      notify('No authenticated administrator session found.', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const res = await authFetch(
-        '/api/admin/profile',
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            adminName,
-            adminEmail,
-            currentPassword,
-            newPassword,
-          }),
-        },
-        true
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not update profile.');
+      const updated = await updateAdminProfileInFirestore(uid, adminName);
+      if (auth?.currentUser && adminName.trim()) {
+        await updateProfile(auth.currentUser, { displayName: adminName.trim() }).catch(() => {});
+      }
+      if (newPassword.trim()) {
+        await changeAdminPassword(currentPassword, newPassword.trim());
+      }
+      setAdminName(updated.fullName);
       setCurrentPassword('');
       setNewPassword('');
+      await refreshUserProfile();
       notify('Admin profile updated.', 'success');
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'Update failed.', 'error');
@@ -871,7 +862,7 @@ export function AdminProfileTab() {
           Admin Profile
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Update the administrator identity and login credentials for this console.
+          Update the administrator display name and optional password for email sign-in.
         </p>
       </div>
 
@@ -897,51 +888,44 @@ export function AdminProfileTab() {
           </label>
           <input
             type="email"
-            required
+            disabled
             value={adminEmail}
-            onChange={(e) => setAdminEmail(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
           />
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Verified Google administrator email governing Firestore security rules.
+          </p>
         </div>
 
-        {!envPasscodeManaged ? (
-          <div className="space-y-4 border-t border-slate-100 pt-4 dark:border-slate-800">
-            <div className="text-xs font-semibold text-[#172554] dark:text-slate-200">
-              Change Admin Password (Optional)
-            </div>
-            <div>
-              <label className="block text-xs text-slate-600 dark:text-slate-400">
-                Current Password
-              </label>
-              <input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Required only when changing password"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-600 dark:text-slate-400">
-                New Password (min 8 chars)
-              </label>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Leave blank to keep existing password"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
+        <div className="space-y-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <div className="text-xs font-semibold text-[#172554] dark:text-slate-200">
+            Change Email/Password Login Password (Optional)
           </div>
-        ) : (
-          <div className="flex items-start gap-2 rounded-lg bg-[#F4F7FF] p-3 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-blue-400" />
-            <span>
-              Admin password is currently managed via the `ADMIN_PASSCODE` environment secret.
-            </span>
+          <div>
+            <label className="block text-xs text-slate-600 dark:text-slate-400">
+              Current Password
+            </label>
+            <input
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Required when updating an existing password"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
           </div>
-        )}
+          <div>
+            <label className="block text-xs text-slate-600 dark:text-slate-400">
+              New Password (min 6 chars)
+            </label>
+            <input
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Leave blank to keep existing password"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#172554] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+        </div>
 
         <button
           type="submit"

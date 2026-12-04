@@ -12,6 +12,7 @@ export interface CategoryRecord {
   imageUrl: string;
   displayOrder: number;
   isActive: boolean;
+  firestoreId?: string;
 }
 
 export interface Product {
@@ -53,6 +54,7 @@ export interface Product {
   offerStartTime: string;
   offerEndTime: string;
   createdAt?: string;
+  firestoreId?: string;
 }
 
 export type OrderStatus =
@@ -87,6 +89,7 @@ export interface Order {
   adminNotes: string;
   createdAt: string;
   updatedAt: string;
+  firestoreId?: string;
 }
 
 export interface Banner {
@@ -103,6 +106,7 @@ export interface Banner {
   endDate: string;
   isActive: boolean;
   bannerType: string;
+  firestoreId?: string;
 }
 
 export interface MonthlyOffer {
@@ -119,6 +123,7 @@ export interface MonthlyOffer {
   isActive: boolean;
   windowActive?: boolean;
   endsAt?: string | null;
+  firestoreId?: string;
 }
 
 export interface SocialLinks {
@@ -224,4 +229,5 @@ export interface ContactMessage {
   subject: string;
   message: string;
   createdAt: string;
+  firestoreId?: string;
 }

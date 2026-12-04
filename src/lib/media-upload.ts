@@ -4,7 +4,6 @@ import {
   ref,
   uploadBytesResumable,
 } from 'firebase/storage';
-import { resolveApiUrl } from './assetUrl.ts';
 import { auth, firebaseStorage } from './firebase.ts';
 
 export interface MediaUploadResult {
@@ -13,7 +12,7 @@ export interface MediaUploadResult {
   originalName: string;
   mimetype: string;
   size: number;
-  storageProvider?: 'firebase' | 'server';
+  storageProvider: 'firebase';
 }
 
 export interface InspectedVideo {
@@ -203,20 +202,27 @@ export function checkRecommendedDimensions(
 function uploadToFirebaseStorage(params: {
   file: File;
   kind: 'video' | 'image';
+  folder?: 'products' | 'banners' | 'categories' | 'site';
   onProgress?: (percent: number) => void;
 }): Promise<MediaUploadResult> {
   return new Promise((resolve, reject) => {
     if (!firebaseStorage) {
-      reject(new Error('Firebase Storage is not configured.'));
+      reject(new Error('Firebase Storage is not initialized.'));
       return;
     }
+    if (!auth?.currentUser || !auth.currentUser.emailVerified) {
+      reject(new Error('Sign in with your verified Google Admin account before uploading media.'));
+      return;
+    }
+
     const cleanBase = params.file.name
       .toLowerCase()
       .replace(/[^a-z0-9.\-_]+/g, '-')
       .slice(-80);
     const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${cleanBase || 'media'}`;
-    const folder = params.kind === 'video' ? 'products/videos' : 'products/images';
-    const storageRef = ref(firebaseStorage, `${folder}/${filename}`);
+    const rootFolder = params.folder || 'products';
+    const subFolder = params.kind === 'video' ? 'videos' : 'images';
+    const storageRef = ref(firebaseStorage, `${rootFolder}/${subFolder}/${filename}`);
     const uploadTask = uploadBytesResumable(storageRef, params.file, {
       contentType: params.file.type || (params.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
     });
@@ -230,6 +236,15 @@ function uploadToFirebaseStorage(params: {
         }
       },
       (error) => {
+        const errCode = (error as { code?: string })?.code || '';
+        if (errCode === 'storage/unauthorized') {
+          reject(
+            new Error(
+              'Firebase Storage upload denied. Ensure storage.rules are deployed and you are signed in with the verified admin Google account.'
+            )
+          );
+          return;
+        }
         reject(error);
       },
       async () => {
@@ -263,71 +278,11 @@ export async function deleteFirebaseStorageMediaByUrl(url: string): Promise<void
   }
 }
 
-function uploadViaBackendEndpoint(params: {
-  file: File;
-  kind: 'video' | 'image';
-  token?: string | null;
-  onProgress?: (percent: number) => void;
-}): Promise<MediaUploadResult> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', resolveApiUrl(`/api/admin/upload?kind=${encodeURIComponent(params.kind)}`));
-    xhr.withCredentials = true;
-    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-    if (params.token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${params.token}`);
-    }
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && params.onProgress) {
-        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
-        params.onProgress(pct);
-      }
-    };
-
-    xhr.onload = () => {
-      try {
-        const payload = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && payload.url) {
-          if (params.onProgress) params.onProgress(100);
-          resolve({ ...(payload as MediaUploadResult), storageProvider: 'server' });
-        } else {
-          reject(new Error(payload.error || `Upload failed (HTTP ${xhr.status}).`));
-        }
-      } catch {
-        reject(new Error('Invalid server response during upload.'));
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(new Error('Network error during file upload. Incomplete file discarded.'));
-    };
-
-    xhr.onabort = () => {
-      reject(new Error('Upload cancelled before completion.'));
-    };
-
-    const formData = new FormData();
-    formData.append('file', params.file);
-    xhr.send(formData);
-  });
-}
-
 export async function uploadMediaWithProgress(params: {
   file: File;
   kind: 'video' | 'image';
-  token?: string | null;
+  folder?: 'products' | 'banners' | 'categories' | 'site';
   onProgress?: (percent: number) => void;
 }): Promise<MediaUploadResult> {
-  if (firebaseStorage && auth?.currentUser) {
-    try {
-      return await uploadToFirebaseStorage(params);
-    } catch (firebaseErr) {
-      if (params.token) {
-        return await uploadViaBackendEndpoint(params);
-      }
-      throw firebaseErr;
-    }
-  }
-  return await uploadViaBackendEndpoint(params);
+  return await uploadToFirebaseStorage(params);
 }
